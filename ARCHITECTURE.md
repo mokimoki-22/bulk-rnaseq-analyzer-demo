@@ -63,6 +63,7 @@ brim-app/
 ├─ brim_multiomics.py            # RNA–ATAC統合、分類、要約
 ├─ brim_tf_integration.py        # TF候補推定（Level 2）
 ├─ brim_motif_import.py          # 外部ツールのmotif結果の取り込み（Level 3、Phase 6）
+├─ validation/nearest_gene_comparator.py # Phase 7 P7.1 検証専用・入出力なしのnearest比較
 ├─ brim_provenance.py            # manifest、checksum、環境情報
 ├─ references/
 │  ├─ *.csv                      # 既存の自動走査対象（_EXTERNAL_REFS）

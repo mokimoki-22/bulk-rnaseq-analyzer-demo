@@ -29,6 +29,9 @@
 
 - **Current phase:** Phase 6完了（2026-11-28）。Phase 7計画はA・BがGO、CがP7.1の内部実装着手を決定（2026-11-28）。外部検証・公開は未着手。
 - **Next task:** P7.1: `validation/nearest_gene_comparator.py`のStreamlit非依存・file I/Oなしの純粋比較関数と`tests/test_phase7_nearest_comparator.py`の決定的synthetic testを実装し、既存ATAC・multiomics回帰を確認する。詳細と受入条件は`docs/phase7_implementation_plan.md` §3。CLI、実データ取得、実HOMER、外部通信、公開・再配布は含まない。完了後はA・B実装後監査を受け、Cが次を決める。
+- **P7.1入力契約（C判断）:** gene_symbolではgene ID単位の比較が曖昧なため、標準化済みのunique canonical gene_idのみを受理し暗黙変換しない。full edgeの`multiple`はpromoter+nearestの整合する証拠のみ許容する。具体的な拒否条件と追加テストはPhase 7計画§3に記録。
+- **P7.1 RNA欠落（C判断）:** RNA結果にないmapped geneはnot-testedと区別して`not_in_rna_results`に保持し、Jaccardから除外。共有ID 0件は停止、80%未満は警告。詳細・テストはPhase 7計画§3。
+- **P7.1進捗（2026-11-28）:** 比較専用純粋関数とsynthetic testを実装。full edgeを入力DAR/referenceから再構築して内容を照合し、未検定・RNA不在・unmappedを区別する。ローカルPython 3.12で新規比較・既存ATAC・multiomicsの77テストが成功。A・Bは未commit実装の再監査でGO。commit後のCIとA・B最終監査は未確認。実データ・CLI・外部通信には未着手。
 - **Status:** Phase 4完了（2026-09-20）。commit `d2674ec`のGitHub Actions（run `35507389636`、
   Ubuntu/Windows × Python 3.11/3.12の4環境）は成功。監査役A・Bの指摘（ORA背景遺伝子の
   定義・件数の表示、`mixed_accessibility`の方向非依存ラベル、README/CHANGELOG/PLANの整合、

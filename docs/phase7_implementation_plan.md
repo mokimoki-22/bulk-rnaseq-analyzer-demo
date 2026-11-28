@@ -28,11 +28,19 @@
 
 **P7.1（最初の内部作業）:** 上記の比較用純粋関数と決定的synthetic testsのみ。DataFrameと明示settingsを入力とし、file I/O・CLI・実case protocol/fixture generator・HOMER公開UI変更は含めない。schema/version、列・return・順序をdocstringに記録し、tie/unmapped、一対多不変、3種の未検定とtested/unmapped、mixed、core class、入力不正と入力順独立を検証する。新規テストと既存`test_atac.py`・`test_multiomics.py`を実行し、A・B実装後監査を得る。次の作業はCが別途判断する。
 
+**P7.1入力契約の明確化（C判断）:** RNAは`attrs['gene_id_type']=='gene_id'`の標準化済みデータのみ、`gene_key`は非欠損・空白なし・unique。comparatorはversion suffix除去やalias/ID変換を行わない。TSS referenceのgene_idも非欠損・空白なし・uniqueとし、複数TSS行やedgeのreference ID不一致は拒否する。gene_symbolは表示用であり比較キーにしない。symbol入力や複数TSSの対応は別途変換契約・A/B/C判断を要する。
+
+full edgeは`merge_peak_gene_evidence()`のlist列を保持した直接出力とする。`promoter`ならmethodsはpromoterのみ・evidenceはpromoter_overlapのみ、`nearest_tss`ならnearest_tssのみ・distance_based_candidateのみ。`multiple`はmethodsが重複なしでちょうどpromoterとnearest_tss、evidenceがちょうどpromoter_overlapとdistance_based_candidateの場合のみ受理。表示用の順序はpromoter、nearest_tssに正規化するが元edgeは変更しない。user_provided、未知・不整合、文字列化list、重複peak/gene pair・edge_id、build/release不一致はactionable errorで停止。symbol入力・空/重複ID・reference不一致・正当なmultipleと不正な各形式の受理/拒否をsynthetic testで確認する。
+
+**RNA結果にないmapped gene（C判断）:** coreのinner join前に両方式のmapping gene和集合を作り、方式でmappedかつRNAにないgeneは`not_in_rna_results`、方式でunmappedなら対応する`unmapped_under_*`とする。RNAに行がありNAの場合のnot-testedとは区別し、p値・LFC・flagを捏造しない。`gene_comparison`はcanonical integration classと`full_brim_comparison_status`/`nearest_only_comparison_status`を分離。`not_in_rna_results`を全状態クロス集計に残し、その関与する専用クロス集計も作る。3種not-tested専用集計には混ぜずJaccard・tested集計・class件数から除外する。full/nearest/unionのmapped数、RNA存在数、RNA欠落数、shared率を報告。shared 0なら件数・率を伴うerrorで停止、1以上で80%未満なら強いwarningで継続。片側・両側mappedのRNA欠落、RNA NAとの区別、全行列・専用表、Jaccard除外、低一致警告・0一致停止をsynthetic testで確認する。
+
 成果物: `nearest_peak_candidates.csv`（peak_id、座標、candidate_gene_id/symbol、distance_to_tss、candidate_rank、n_nearest_tied_candidates、selected_for_comparator、tie_resolved_by）、`nearest_only_edges.csv`（標準edge列、mapping_method=`phase7_nearest_only`、mapping_evidence_type=`validation_comparator`、selection_rule）、full/nearestのgene summary、`peak_mapping_comparison.csv`、`gene_comparison.csv`、all/not-tested-involvedクロス集計CSV、`comparison_summary.json`（schema/algorithm version、固定設定、入力/reference checksum、件数、tie/unmapped数）。比較universeは両方式でmappedとなったcanonical gene_idの和集合。片側にない遺伝子は`unmapped_under_full_brim` / `unmapped_under_nearest_only`で保持し、どちらにもmappingされないRNA-onlyは別途件数を報告する。
 
 class別Jaccardは、両方mappedなら双方tested、一方unmappedならmapped側がtestedのgeneのみを母集団とする。`rna_not_tested`、`atac_not_tested`、`both_not_tested`は非有意や欠落に変換せず別集計し、mixed_accessibilityも維持する。tested classはconcordant_activation/repression、discordant_open_down/closed_up、atac_only、rna_only_on_mapped_peak、mixed_accessibility、not_significant。各classの件数、intersection/union、Jaccardを記録し、union 0はnull。`all_class_crosstab.csv`の両軸は全tested・3種not-tested・両unmapped状態で固定し全geneを集計する。`not_tested_involved_crosstab.csv`は同じ全軸を使い、少なくとも片側がnot-testedのセルのみ保持する（その他は0）。補助の`tested_class_crosstab.csv`は双方testedまたは片側unmapped＋他側testedのみ。片側未検定・他側testedやunmappedを欠落させない。独立した正解なしにaccuracy・優劣・因果性を主張せずp値を結合しない。
 
 決定的synthetic testでtie候補・gene_id選択、距離外、promoterとnearestの区別、元edgeの一対多保持、片側unmapped、未検定・mixedの保持とJaccard除外、既存coreのclass境界、必須列/重複IDの拒否を検証。3種の片側not-testedと他側tested/unmappedの組合せがallおよびnot-tested involved表に残りJaccardには入らないことを検証する。再現性は列順・canonical row sort・数値表現を固定し、時刻・環境を除いた正規化CSV/JSONを2回生成してbyte一致。実caseは同一input/reference checksum、別の空output directoryで2回実行し、正規化成果物とsummaryのSHA-256一致を確認する。差異時は停止する。
+
+**状態集計テストの補足（C判断）:** 全状態の組合せは、分類coreを通さない状態表の堅牢性テストで保持を確認する。実core接続試験では科学的に到達可能な組合せのみを用いる。同じgeneのRNA NAは両方式共通のため、片側RNA未検定・他側testedを解析結果として捏造しない。atac_not_tested×tested、3種not-tested×unmapped、rna_not_tested↔both_not_testedなど到達可能な場合を確認する。
 
 ## 4. 実HOMER出力
 
