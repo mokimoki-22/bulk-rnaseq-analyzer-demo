@@ -123,6 +123,8 @@
   `docs/motif_analysis_guide.md`）も実装した。AppTestは3件（上限どおり）。
 - **Next task:** Phase 6 ステップ8の残り: commit `60f7702`の4環境CI結果確認、実際のアップロード経路の手動確認（CIではない手動確認として
   記録）、監査役A・Bの実装後最終監査。ステップ3後のCIチェックポイント1の結果は確認でき次第記録する。
+  **追記（2026-11-28）:** `60f7702` run `36985944465`は4環境成功。最新`7e79070` run `36986513623`はWindows 3.12のみ失敗し、ユーザー提供ログで`test_ora_export_keeps_each_same_class_execution_with_its_class_name`のAppTest 60秒タイムアウト（1 failed、282 passed）と確認。遅延・ハングの根本原因は未確定。監査役Cは既存の重いUIテストと同じ300秒への局所変更を決定（詳細はPhase 6計画D16）。CIとWindows再実行、手動アップロード確認、A/B最終監査は未完了。
+  timeout変更後のローカル関連テスト（integration UI/enrichment、multiomics、TF integration UI/core、motif UI/core）は169件成功（Python 3.9）。Windows/Python 3.12のCIと再実行は未確認。
   **追記（2026-10-02）:** ステップ6・7と監査是正を含むローカル全体テストは270件成功。9件の失敗は既知の
   PyDESeq2 API不一致（`DeseqDataSet`が`design=`を受けない）で、今回の変更に触れないRNA/DAR実エンジン経路で発生した。
   motif関連83件は全件成功。監査役A・Bはcommit/CI前の再監査でGO。Phase 6の完了判定はpush後のCI・実アップロード経路の

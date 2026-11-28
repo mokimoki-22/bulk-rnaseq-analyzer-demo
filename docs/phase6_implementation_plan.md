@@ -264,6 +264,7 @@
 - 受入テスト: fixtureの決定性（2回生成して同一）。
 
 ### D16 CI・gateの扱い（B Q5、Q6、Q7）
+- 2026-11-28追記（監査役C判断）: run `36986513623`のWindows/Python 3.12は`tests/test_integration_ui.py::test_ora_export_keeps_each_same_class_execution_with_its_class_name`でAppTestの60秒制限を超過（1 failed、282 passed）。原因として確認できたのはタイムアウトであり、遅延またはハングの根本原因は未確定。他runの失敗原因も未確認。対象ファイルのAppTest timeoutを既存の重いUIテストと同じ300秒に限定して変更し、実行回数とassertionは維持する。対象・関連テストと4環境CIを確認し、Windows 3.12を再実行して記録する。300秒でも失敗した場合は停止して計測し、原因を調査する。さらに延長、skip、テスト削除はしない。Phase 6完了はCI・手動確認・A/B最終GOまで保留。
 - Q7: `cd0a2a4`はPLAN.mdとphase5計画書だけの変更で、コードは`9f4142d`と同一。着手記録の前に、主エージェントが`cd0a2a4`のCI結果をGitHubで確認してPLAN.mdに書く。確認できない場合は、最新の確認済みrun `35522031618`（`9f4142d`、4環境成功）を根拠とし、その旨を記録する。
 - Q6: 着手前の追加の安定性確認は必須としない。`dabbb32`のWindows/3.12失敗の原因は不明の残余リスクとして受け入れ、次を設ける。
   - Phase 6のAppTestは3件までにする。

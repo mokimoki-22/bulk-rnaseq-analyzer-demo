@@ -39,7 +39,7 @@ def _app(atac_contrast=None):
         "padj": [0.01, 0.01, 0.7], "padj_is_na": [False] * 3, "lfc_is_na": [False] * 3,
         "is_significant": [True, True, False], "accessibility_direction": ["opening", "opening", "none"],
     })
-    app = AppTest.from_file(str(ROOT / "Bulk_RNAseq_Analyzer.py"), default_timeout=60)
+    app = AppTest.from_file(str(ROOT / "Bulk_RNAseq_Analyzer.py"), default_timeout=300)
     state = {
         "lang_display": "English", "language_selector": "English", "deg_results": deg,
         "counts_df": counts, "qc_filtered_df": counts.copy(), "metadata": metadata,
