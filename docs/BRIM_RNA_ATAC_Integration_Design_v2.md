@@ -977,7 +977,8 @@ brim-app/
 ├─ brim_tf_networks.py           # 既存
 ├─ brim_atac.py                  # ATAC入力、検証、DAR推定、annotation
 ├─ brim_multiomics.py            # RNA–ATAC統合、分類、要約
-├─ brim_tf_integration.py        # TF候補推定、motif結果の統合
+├─ brim_tf_integration.py        # TF候補推定（Level 2）
+├─ brim_motif_import.py          # 外部motif結果の取り込み（Level 3）
 ├─ brim_provenance.py            # manifest、checksum、設定保存（RNA側も使用）
 ├─ references/
 │  ├─ *.csv                      # 既存の自動走査対象
@@ -991,7 +992,6 @@ brim-app/
 │     ├─ sample_atac_counts.csv      # count matrixモード用
 │     ├─ sample_atac_dar.csv         # DAR tableモード用
 │     ├─ sample_peak_gene_map.csv
-│     ├─ sample_motif_results.txt    # レベル3インポート用
 │     └─ expected_summary.json
 ├─ test_atac.py
 ├─ test_multiomics.py
@@ -1003,7 +1003,7 @@ brim-app/
    └─ motif_analysis_guide.md      # 外部ツール実行手順
 ```
 
-初期実装では過度なpackage化を避けるが、`brim_atac.py`、`brim_multiomics.py`、`brim_tf_integration.py`、`brim_provenance.py` はStreamlit非依存にする。機能が安定した後に `brim_core/` packageへ移行できるよう、公開関数を限定する。
+初期実装では過度なpackage化を避けるが、`brim_atac.py`、`brim_multiomics.py`、`brim_tf_integration.py`、`brim_motif_import.py`、`brim_provenance.py` はStreamlit非依存にする。機能が安定した後に `brim_core/` packageへ移行できるよう、公開関数を限定する。上記sample_data以下のファイル名は構想例であり、実際の同梱データは`sample_data/README.md`を参照する。motif結果のサンプルは同梱しない。
 
 ## 14. 公開関数案
 

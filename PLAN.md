@@ -1,15 +1,15 @@
 # PLAN.md — BRIM v2.0 実装計画
 
 - 対応設計書: `docs/BRIM_RNA_ATAC_Integration_Design_v2.md`（版2.0, 2026-09-04）
-- 現在Phase: **Phase 5 完了、Phase 6 実装中**
-- 最終更新: 2026-10-02
+- 現在Phase: **Phase 6 完了、Phase 7 移行監査待ち**
+- 最終更新: 2026-11-28
 
 ## Current development status
 
 この節を、PCやCodexを切り替えて作業を再開するときの唯一の現在地とする。
 実装前に`AGENTS.md`、この節、関連する`ARCHITECTURE.md`と設計書を確認すること。
 
-- **次PCでの再開手順（2026-10-02）:** 最新の共有commitは`60f7702`（`main`へpush済み）。別PCの既存cloneで
+- **次PCでの再開手順（2026-10-02時点の履歴）:** 当時の共有commitは`60f7702`。別PCの既存cloneで
   `git status --short --branch`を確認し、未コミット変更がなければ`git pull --ff-only origin main`を実行する。
   `git log -1 --oneline`が`60f7702`以降であることを確認してから作業する。環境未作成の場合だけ
   `.venv`を作り`python -m pip install -r requirements.txt`を実行し、READMEの方法でアプリを起動する。
@@ -23,11 +23,12 @@
   `sample_data/BRIM_ATAC_bulk_matched_metadata.csv`と同じ3群へ割り当て、同じcontrastでDARを実行する。
   peak–gene mapping入力には`sample_data/BRIM_ATAC_bulk_matched_peak_gene_mapping.csv`を使う。
   これらは機能確認用の人工データで、生物学的結論には使わない。
-- **CI:** `60f7702`のpush後にGitHub Actions 4環境の結果をまだ確認していない。再開時に確認して記録する。
-- **Phase 6で残る作業:** この実サンプルの手動UI経路確認に加え、motif結果ファイルの実アップロード経路と監査役A・Bの最終監査。
+- **CI（2026-10-02時点の履歴）:** 当時`60f7702`のpush後のGitHub Actions 4環境は未確認だった。後の結果は下記CI確認を参照。
+- **Phase 6で残っていた作業（2026-10-02時点）:** この実サンプルの手動UI経路確認に加え、motif結果ファイルの実アップロード経路と監査役A・Bの最終監査。
   これらが完了するまでPhase 6を完了扱いにせず、Phase 7を開始しない。
 
-- **Current phase:** Phase 5 完了（2026-09-21）。Phase 6（motifインポート、Level 3）は、計画書にA・BがGOを発行し監査役Cが着手を決定した（2026-09-21）ため、実装中
+- **Current phase:** Phase 6完了（2026-11-28、A・B最終GO、C判断）。Phase 7は移行監査待ちで未着手。
+- **Next task:** Phase 7への移行計画と、監査役A・Bによる独立した移行監査。両者GOとCの着手判断を記録するまでPhase 7の実装を開始しない。
 - **Status:** Phase 4完了（2026-09-20）。commit `d2674ec`のGitHub Actions（run `35507389636`、
   Ubuntu/Windows × Python 3.11/3.12の4環境）は成功。監査役A・Bの指摘（ORA背景遺伝子の
   定義・件数の表示、`mixed_accessibility`の方向非依存ラベル、README/CHANGELOG/PLANの整合、
@@ -104,7 +105,7 @@
   CIの事実: run `35522031618`（`9f4142d`）は4ジョブすべて成功。`cd0a2a4`以降の文書のみのcommitのCIは実行中で、結果は
   確認でき次第ここへ追記する（文書以外が原因の失敗なら、ステップ1の前にCへ差し戻す）。`dabbb32`のWindows/3.12の失敗は
   原因不明の残余リスクのまま（緩和策: AppTestは3件以内、CIチェックポイントでWindows/3.12を再実行して記録する）。
-- **Phase 6 implementation status:** 実装中。計画書§5のステップ1〜8（§7の改訂反映済み）の順に進める。完了は、実装後監査で
+- **Phase 6 implementation status（着手時の記録）:** 計画書§5のステップ1〜8（§7の改訂反映済み）の順に進める。完了は、実装後監査で
   監査役A・Bの両GO（コード・テスト・export・provenance・CI）を得るまで宣言しない。HOMERのパーサは実際の出力に対して
   未検証（ヘッダーの綴りは記憶に基づく）で、実データでの検証はPhase 7に送る。
 - **Phase 6 progress:** ステップ1（peak集合・BED・コマンド文・README・bundle: `brim_motif_import.py`、
@@ -121,10 +122,12 @@
   ステップ6（export・manifestの`tf_level3`: 現在のLevel 2とpeak集合が一致するときだけ、現在の状態から再構築して出力。
   保存済みのコピーは出力しない）とステップ7（設計書§12.4・§14.3、ARCHITECTURE、README、CHANGELOG、
   `docs/motif_analysis_guide.md`）も実装した。AppTestは3件（上限どおり）。
-- **Next task:** Phase 6 ステップ8の残り: commit `60f7702`の4環境CI結果確認、実際のアップロード経路の手動確認（CIではない手動確認として
+- **Phase 6 Step 8の履歴:** commit `60f7702`の4環境CI結果確認、実際のアップロード経路の手動確認（CIではない手動確認として
   記録）、監査役A・Bの実装後最終監査。ステップ3後のCIチェックポイント1の結果は確認でき次第記録する。
   **追記（2026-11-28）:** `60f7702` run `36985944465`は4環境成功。最新`7e79070` run `36986513623`はWindows 3.12のみ失敗し、ユーザー提供ログで`test_ora_export_keeps_each_same_class_execution_with_its_class_name`のAppTest 60秒タイムアウト（1 failed、282 passed）と確認。遅延・ハングの根本原因は未確定。監査役Cは既存の重いUIテストと同じ300秒への局所変更を決定（詳細はPhase 6計画D16）。CIとWindows再実行、手動アップロード確認、A/B最終監査は未完了。
-  timeout変更後のローカル関連テスト（integration UI/enrichment、multiomics、TF integration UI/core、motif UI/core）は169件成功（Python 3.9）。Windows/Python 3.12のCIと再実行は未確認。
+  timeout変更後のローカル関連テスト（integration UI/enrichment、multiomics、TF integration UI/core、motif UI/core）は169件成功（Python 3.9）。
+  **CI確認（2026-11-28）:** commit `76cca5e`、run `46176993508`の初回はUbuntu/Windows × Python 3.11/3.12の4環境すべて成功。ユーザーがWindows/Python 3.12のみ再実行し、attempt 2も成功（32分17秒）。60秒超過の根本原因が解明されたことを意味せず、以前の他runの失敗原因も未確認。残りは人工サンプルとmotifの実アップロード経路の手動確認、監査役A・Bの実装後最終監査。
+  **手動確認（2026-11-28、CIとは別）:** Windows・Python 3.12環境の実画面で人工RNA 12サンプルのDEG（treat a vs control）、対応人工ATAC count 60 peakのDAR、Mouse/mm10・人工user mapping、共有60遺伝子のLevel 1と`discordant_open_down`のLevel 2を確認。実ファイル選択から人工汎用CSV（Gata3 padj 0.01、Nfkb1 padj 0.04）をopeningとしてimportし、2件matchedと別背景警告を確認。閾値・mm10はテスト上の仮定であり、外部ツールを実行した結果ではない（`synthetic test only`と記録）。HOMER実出力や生物学的妥当性は未検証。監査役A・B最終GO、Cは残余事項を明記してPhase 6完了と判断。
   **追記（2026-10-02）:** ステップ6・7と監査是正を含むローカル全体テストは270件成功。9件の失敗は既知の
   PyDESeq2 API不一致（`DeseqDataSet`が`design=`を受けない）で、今回の変更に触れないRNA/DAR実エンジン経路で発生した。
   motif関連83件は全件成功。監査役A・Bはcommit/CI前の再監査でGO。Phase 6の完了判定はpush後のCI・実アップロード経路の
@@ -479,7 +482,7 @@ BRIM sample RNAとsample ATACから一連の解析・出力が完了する。
 
 ## Phase 6: motif統合（レベル3）
 
-**状態:** 実装済み・実装後監査（A・B）とCI確認待ち（2026-09-21）。計画は`docs/phase6_implementation_plan.md`
+**状態:** 完了（2026-11-28、A・B最終GO、C判断、`76cca5e`の4環境CIとWindows 3.12再実行成功、人工データの手動UI確認済み）。計画は`docs/phase6_implementation_plan.md`
 （A・B GO、Cが着手決定）。ステップ1〜7を実装した。合成データでの検証であり、HOMER見出しの認識規則は実際の出力では
 未検証（Phase 7）。
 **設計書参照:** §7.6, §12.4, §14.3
