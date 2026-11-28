@@ -1,0 +1,55 @@
+# Phase 7: 検証と公開準備の計画
+
+- 状態: 監査役A・B計画GO、CがP7.1の内部実装着手を決定（2026-11-28）。外部検証・公開は未着手。
+- 判断: 監査役C（2026-11-28）。Phase 6はA・B GO、CI・手動確認後に完了。
+- 制約: AGENTS.mdのI-1〜I-6を維持し、アプリに新たな通信、外部実行、依存を追加しない。検証ゲートと公開ゲートを分離する。
+
+## 1. 作業順と停止条件
+
+1. **検証プロトコルの固定:** データ取得・結果を見る前に、候補、選定基準、primary contrast、設定、評価指標と権利確認手順を記録し、A・B監査を受ける。現在データセットは未選定。
+2. **公開データの適格性・権利確認:** 原著・アクセッション・バージョン・取得日・URL・利用条件と再配布可否を確認。データの取得、ソースや派生fixtureの再配布は別途ユーザーの許可を得る。許可前はリポジトリやreleaseに入れない。
+3. **固定入力とケーススタディ:** 条件を満たすデータが確保できた後、設定と手順を固定して2回実行し、表・分類件数・対応付け・provenanceを再現する（時刻・環境情報を除く）。外れた場合は原因を記録して停止する。protocol、比較契約、HOMER公開分岐、fixture生成規則はA・B GO後にのみ実装する。
+4. **比較・外部結果の検証:** §3の比較、ユーザーが提供または明示的にローカル利用を認めた場合のみ§4の実HOMERヘッダー確認。未知ヘッダーは黙って許容せず、C/A/Bへ変更案を戻す。
+5. **配布・操作確認:** §5のWindows環境、既存外部API、独立したwet-lab利用者による操作とREADME再現性を確認する。実通信は明示操作後のみ。参加者の同意と都合を確認し、個人情報や研究データをcommitしない。
+6. **検証ゲート:** 手順・結果・制約、関連テストとUbuntu/Windows × Python 3.11/3.12のCIを記録し、A・B実装後監査を受ける。
+7. **公開ゲート:** release checklist、導入手順、tutorial、CITATION.cff等の準備は計画可能。GitHub release・tag、DOI登録、データや資産の公開は検証後にユーザーの明示許可を得る。
+
+## 2. 対象データと固定項目
+
+候補（設計書§17.3）: GSE74912、ENCODE、TCGA ATAC atlas。候補の適格性・権利は未確認であり、採用を意味しない。
+
+適格基準: 同一biosampleに対応するRNA/ATACと明示的な対応表、各比較群3以上の独立した生物学的サンプル、species/build/群/対応関係の原資料、対応build（hg38またはmm10）の座標、BRIMで再現可能なcount等の入力、利用・再配布条件の確認。buildの推測や暗黙のliftoverは禁止。満たさなければ他候補を検討する。
+
+実施前に固定する項目: 原著・accession・取得元URL・版・取得日・ライセンス/利用条件・再配布判断、RNA/ATACの1対1対応表、species/build・遺伝子ID・座標系、1つの主比較（reference/test）、前処理・正規化・閾値・mapping設定、入力と参照のchecksum、解析単位、結果保存先。候補採用・権利確認後、結果生成前に`validation/phase7_case_protocol.json`と`scripts/generate_phase7_fixture.py`を固定・レビューする。原著に記載されたRNA方向のgeneを1件以上、ATAC/peak-geneを1件以上選び、canonical ID、測定種別、方向、原著の図表位置を事前記録する（TFは原著で直接報告される場合のみ）。結果はmatch/mismatch/not_observed/not_tested/not_mappableを区別する。fixture生成は事前指定したsample/rowの明示リストとcanonical sortを使い、結果を見て選別せずinput/output SHA-256を記録する。再配布不可なら許諾済みの取得手順・hash・metadata・生成手順のみを保存する。
+
+## 3. nearest-gene比較
+
+本体UI/通常ZIPとは別に`validation/nearest_gene_comparator.py`のStreamlit非依存純粋関数、将来の`scripts/run_phase7_nearest_comparison.py`ローカルCLI、`tests/test_phase7_nearest_comparator.py`を用いる。必須`--output-dir`配下へ成果物を保存し、データ/派生表のcommit・releaseは再配布許可後のみ。入力は標準RNA/DAR、同一reference annotation（species/build/release/checksum）、contrast/threshold、TSS候補、full-BRIM edge。fullはpromoter（上流2000・下流500 bp）+ nearest TSS（最大100000 bp）とし、user-provided mapping混入時は停止する。nearest-onlyは同じDAR/TSS/build/距離を使いpromoterを含まない。最短距離tie候補を全保存しcanonical gene_id辞書順で1候補選択、候補なし/距離外は`unmapped_max_distance`。元の一対多edgeは不変。
+
+**P7.1（最初の内部作業）:** 上記の比較用純粋関数と決定的synthetic testsのみ。DataFrameと明示settingsを入力とし、file I/O・CLI・実case protocol/fixture generator・HOMER公開UI変更は含めない。schema/version、列・return・順序をdocstringに記録し、tie/unmapped、一対多不変、3種の未検定とtested/unmapped、mixed、core class、入力不正と入力順独立を検証する。新規テストと既存`test_atac.py`・`test_multiomics.py`を実行し、A・B実装後監査を得る。次の作業はCが別途判断する。
+
+成果物: `nearest_peak_candidates.csv`（peak_id、座標、candidate_gene_id/symbol、distance_to_tss、candidate_rank、n_nearest_tied_candidates、selected_for_comparator、tie_resolved_by）、`nearest_only_edges.csv`（標準edge列、mapping_method=`phase7_nearest_only`、mapping_evidence_type=`validation_comparator`、selection_rule）、full/nearestのgene summary、`peak_mapping_comparison.csv`、`gene_comparison.csv`、all/not-tested-involvedクロス集計CSV、`comparison_summary.json`（schema/algorithm version、固定設定、入力/reference checksum、件数、tie/unmapped数）。比較universeは両方式でmappedとなったcanonical gene_idの和集合。片側にない遺伝子は`unmapped_under_full_brim` / `unmapped_under_nearest_only`で保持し、どちらにもmappingされないRNA-onlyは別途件数を報告する。
+
+class別Jaccardは、両方mappedなら双方tested、一方unmappedならmapped側がtestedのgeneのみを母集団とする。`rna_not_tested`、`atac_not_tested`、`both_not_tested`は非有意や欠落に変換せず別集計し、mixed_accessibilityも維持する。tested classはconcordant_activation/repression、discordant_open_down/closed_up、atac_only、rna_only_on_mapped_peak、mixed_accessibility、not_significant。各classの件数、intersection/union、Jaccardを記録し、union 0はnull。`all_class_crosstab.csv`の両軸は全tested・3種not-tested・両unmapped状態で固定し全geneを集計する。`not_tested_involved_crosstab.csv`は同じ全軸を使い、少なくとも片側がnot-testedのセルのみ保持する（その他は0）。補助の`tested_class_crosstab.csv`は双方testedまたは片側unmapped＋他側testedのみ。片側未検定・他側testedやunmappedを欠落させない。独立した正解なしにaccuracy・優劣・因果性を主張せずp値を結合しない。
+
+決定的synthetic testでtie候補・gene_id選択、距離外、promoterとnearestの区別、元edgeの一対多保持、片側unmapped、未検定・mixedの保持とJaccard除外、既存coreのclass境界、必須列/重複IDの拒否を検証。3種の片側not-testedと他側tested/unmappedの組合せがallおよびnot-tested involved表に残りJaccardには入らないことを検証する。再現性は列順・canonical row sort・数値表現を固定し、時刻・環境を除いた正規化CSV/JSONを2回生成してbyte一致。実caseは同一input/reference checksum、別の空output directoryで2回実行し、正規化成果物とsummaryのSHA-256一致を確認する。差異時は停止する。
+
+## 4. 実HOMER出力
+
+ユーザーが実`knownResults.txt`を提供またはローカル利用を明示許可した場合、原本はgit/releaseに含めず、tool/版/database、build、opening/closing、閾値・背景・checksumを記録する。header認識、行数、matched/partially matched/unmatched、警告と`tf_level3` provenanceを確認する。これはparser互換性確認であり生物学的妥当性の証明ではない。公開は (H) 実出力で検証した上でHOMER互換を主張、または (G) 実検証不能/失敗なら公開UI・README・tutorialからHOMER互換の主張と専用選択肢を除いたgeneric CSV/TSV限定として検証、のいずれかとする。Gでも内部parserと既存テストは削除・弱化せず、公開面にHOMER選択肢がないことを検証する。未検証のままHOMER互換を主張して公開しない。
+
+## 5. Windows・利用者確認
+
+Windows portableの検証は、クリーンな対応Windowsで文書化されたPython 3.11/3.12導入経路を使用する意味であり、単独exeの存在を主張しない。依存インストール、起動・health、RNA単独、人工paired RNA/ATACの導入からLevel 1とexportまで、未申告の外部通信・外部バイナリが不要なことを記録する。既存mygene.info / STRINGの実通信は明示操作後に送信先・結果・manifestを検証する。
+
+実装者以外のwet-lab研究者1名以上がtutorialに従い、入力、群割当、RNA/DAR、mapping、統合、警告の読み取りとexportを試し、つまずきと改善点を記録する。重大な問題は是正後に再確認。第三者がREADMEのみで再現できることも別途確認する。
+
+## 6. 完了条件と未決事項
+
+- 固定プロトコルと権利記録が結果生成前にcommit済み。選定したpaired caseが固定入力・設定から2回再現できる。
+- §3の比較がcore出力を保持し、union gene・未対応・tie・class別件数/Jaccard/クロス集計を報告する。
+- 実HOMER確認済み、またはHOMER主張・専用公開UIを除いたgeneric限定の公開面を検証済み。
+- Windows導入、独立利用者の操作とREADME再現、既存テスト・4環境CI、A/B最終監査を記録する。
+- release checklistを整え、ユーザーの明示許可なく外部公開・DOI登録・再配布を行わない。
+
+ユーザー確認が必要: 対象データの取得・利用と再配布、実HOMER結果の提供またはローカル利用、独立利用者の協力、検証後のrelease/DOI。現在はプロトコル案の監査段階であり、これらの許可を推定しない。

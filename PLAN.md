@@ -1,7 +1,7 @@
 # PLAN.md — BRIM v2.0 実装計画
 
 - 対応設計書: `docs/BRIM_RNA_ATAC_Integration_Design_v2.md`（版2.0, 2026-09-04）
-- 現在Phase: **Phase 6 完了、Phase 7 移行監査待ち**
+- 現在Phase: **Phase 7 P7.1（内部比較core）着手可**
 - 最終更新: 2026-11-28
 
 ## Current development status
@@ -27,8 +27,8 @@
 - **Phase 6で残っていた作業（2026-10-02時点）:** この実サンプルの手動UI経路確認に加え、motif結果ファイルの実アップロード経路と監査役A・Bの最終監査。
   これらが完了するまでPhase 6を完了扱いにせず、Phase 7を開始しない。
 
-- **Current phase:** Phase 6完了（2026-11-28、A・B最終GO、C判断）。Phase 7は移行監査待ちで未着手。
-- **Next task:** Phase 7への移行計画と、監査役A・Bによる独立した移行監査。両者GOとCの着手判断を記録するまでPhase 7の実装を開始しない。
+- **Current phase:** Phase 6完了（2026-11-28）。Phase 7計画はA・BがGO、CがP7.1の内部実装着手を決定（2026-11-28）。外部検証・公開は未着手。
+- **Next task:** P7.1: `validation/nearest_gene_comparator.py`のStreamlit非依存・file I/Oなしの純粋比較関数と`tests/test_phase7_nearest_comparator.py`の決定的synthetic testを実装し、既存ATAC・multiomics回帰を確認する。詳細と受入条件は`docs/phase7_implementation_plan.md` §3。CLI、実データ取得、実HOMER、外部通信、公開・再配布は含まない。完了後はA・B実装後監査を受け、Cが次を決める。
 - **Status:** Phase 4完了（2026-09-20）。commit `d2674ec`のGitHub Actions（run `35507389636`、
   Ubuntu/Windows × Python 3.11/3.12の4環境）は成功。監査役A・Bの指摘（ORA背景遺伝子の
   定義・件数の表示、`mixed_accessibility`の方向非依存ラベル、README/CHANGELOG/PLANの整合、
@@ -147,7 +147,7 @@
   Bulk RNAの12サンプル・3群に対応する人工ATAC count/metadata/peak-gene mappingも追加し、
   ATAC関連46件のテストが成功した。新規データは操作確認用で、生物学的妥当性を示さない。
   Windows/3.12ジョブの再実行にはGitHubへのサインインが必要で、私はできない。新しいpushごとのrunを標本として記録する。
-- **Do not start:** Phase 7（検証と公開）。計画書§1で範囲外としたもの（複数ツールの併存、TF別名・family辞書、motifの
+- **Phase 6時点の範囲外（履歴）:** 計画書§1で範囲外としたもの（複数ツールの併存、TF別名・family辞書、motifの
   `n_axes_supported`への算入、de novo結果の取込み、HOMER以外の専用パーサ、サンプルのmotif結果ファイル）。不変条件I-1〜I-6の
   変更、新規のネットワーク通信・依存関係・外部プロセスの実行、RNA-only workflowの変更（I-6.1）、Level 2の契約
   （`tf_candidates.csv`、`tf_level2`、`n_axes_*`）の変更、計画書D14の2つのアサーション以外の既存テストの変更・削除。
@@ -514,7 +514,7 @@ BRIM sample RNAとsample ATACから一連の解析・出力が完了する。
 
 ## Phase 7: 検証と公開
 
-**状態:** 未着手
+**状態:** 計画GO、P7.1内部作業の着手可。実データ検証・公開は未着手。
 **設計書参照:** §17.3, §21
 
 **前提（Phase 0.5再監査からの残存事項）**
