@@ -1,6 +1,6 @@
 # Phase 7: 検証と公開準備の計画
 
-- 状態: P7.3完了。P7.4限定作業を実装しA・B未commit監査GO、関連回帰・CI・最終監査待ち。外部検証・公開は未着手。
+- 状態: P7.4完了、P7.5公開資料調査を計画。実データ検証・公開は未着手。
 - 判断: 監査役C（2026-11-28）。Phase 6はA・B GO、CI・手動確認後に完了。
 - 制約: AGENTS.mdのI-1〜I-6を維持し、アプリに新たな通信、外部実行、依存を追加しない。検証ゲートと公開ゲートを分離する。
 
@@ -50,6 +50,8 @@
 manifest error codeは`invalid_protocol_representation`, `invalid_root_type`, `missing_key`, `unknown_key`, `invalid_type`, `invalid_value`, `invalid_sha256`, `protocol_sha256_mismatch`, `invalid_output_id`, `duplicate_value`, `missing_expected_output`, `unexpected_output`, `not_canonical_order`。エラーメッセージに秘密・絶対pathを含めない。合成入力で正常・決定性・入力不変、Mapping/UserDict、偽造protocol、不正型、version、未知/欠落key、protocol hash不一致、14出力の不足・余分・重複・順序違反・hash不正を試験。P7.1–P7.3回帰を維持。ARCHITECTUREにP7.3 validatorとstdlibのみに依存するvalidation-only、filesystem/network/CLI/Streamlit/production/通常ZIP非接続を記録する。
 
 **P7.4偽造containerへの補足（C判断）:** exact `ValidatedPhase7Protocol`は`canonical_json`を重複key拒否で安全に復元してからP7.3で必ず再検証し、`.sha256`は使用しない。非canonicalなJSONでもunique keyを持ちP7.3意味検証に合格すれば、再生成されたJSON/hashを使う。containerが非文字列・不正JSON・重複key等で復元不能ならP7.4 errorの`invalid_protocol_representation`、path `/protocol`で拒否し、subclassも許可しない。復元可能だがP7.3の意味契約に違反するprotocolはP7.3 errorとする。上記は既存containerの内部表現復元に限定し、manifestのraw JSON readerは作成しない。偽造hash・非canonical有効JSON・不正JSON・重複key・不正protocolを回帰試験する。
+
+**P7.4完了・P7.5（C判断）:** P7.4はcommit `31596e3`、関連197件、CI run `46282245107`の4環境成功、A・B最終GOをもって完了。宣言hash/IDの整合性のみを検査し実ファイルの存在・内容一致は証明しない。P7.5は§2の既存候補について公開原著・公式カタログ・利用条件を読み、同一biosampleのRNA/ATAC対応、各群3以上、contrast、build、count、論文のRNA/ATAC根拠、アクセス・権利と再配布条件を出典付きで比較し、未確認・不適格・制約と実行前検証計画を記録する公開資料調査のみ。調査日時・資料版・事実と未確認を明記し、A・Bが独立監査しCが候補を推奨する。候補の本採用、研究用データや補助ファイルの取得・ローカル処理、実解析・fixture作成、実HOMER、外部API実通信、第三者参加、公開・再配布は含まない。採用・取得・処理は対象・容量・保存先・条件・再配布有無を具体化し、ユーザーの明示許可を得る。公開研究データ原本・派生物は許可なくcommitしない。
 
 ## 3. nearest-gene比較
 
