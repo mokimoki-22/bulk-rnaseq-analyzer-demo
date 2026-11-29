@@ -1,6 +1,6 @@
 # Phase 7: 検証と公開準備の計画
 
-- 状態: P7.3はA・B最終GO・CI成功で完了、CがP7.4の限定作業を判断。外部検証・公開は未着手。
+- 状態: P7.3完了。P7.4限定作業を実装しA・B未commit監査GO、関連回帰・CI・最終監査待ち。外部検証・公開は未着手。
 - 判断: 監査役C（2026-11-28）。Phase 6はA・B GO、CI・手動確認後に完了。
 - 制約: AGENTS.mdのI-1〜I-6を維持し、アプリに新たな通信、外部実行、依存を追加しない。検証ゲートと公開ゲートを分離する。
 
@@ -44,6 +44,12 @@
 配列はinputsをrole順（rna_counts、rna_metadata、atac_counts、atac_metadata、reference_annotation）、sample_pairsをpair_id順、fixture各ID listを辞書順、anchorsをanchor_id順とする。expected_outputsは次のartifact_kindを各1件、記載順としlogical IDは一意: `nearest_peak_candidates_csv`, `nearest_only_edges_csv`, `full_brim_gene_summary_csv`, `nearest_only_gene_summary_csv`, `peak_mapping_comparison_csv`, `gene_comparison_csv`, `all_class_crosstab_csv`, `tested_class_crosstab_csv`, `not_tested_involved_crosstab_csv`, `not_in_rna_results_involved_crosstab_csv`, `class_jaccard_csv`, `comparison_summary_json`, `fixture_manifest_json`, `anchor_evidence_csv`。最初の12件のcontract_versionは`phase7_nearest_comparison_v1`、最後の2件はそれぞれ`phase7_fixture_manifest_v1`、`phase7_anchor_evidence_v1`。execution manifestは自己hashを除く別sidecar。順序補正や暗黙変換をせず不正として拒否する。
 
 **P7.3完了・P7.4（C判断）:** P7.3はcommit `8850d07`、関連157件、CI run `46222558379`の4環境成功、A・B最終GOをもって完了。P7.4は`validation/phase7_execution_manifest.py`とsynthetic testsに限定し、validated protocolとexecution manifest Mappingの純粋な照合・canonical化のみを行う。manifest exact keysは`schema_version`, `protocol_sha256`, `outputs`、各outputは`logical_id`, `sha256`のみ。protocol hashの一致、P7.3の14 output IDの完全一致・重複なし・canonical順、小文字SHA-256を要求し、時刻・host・path・manifest自身のhashは許さない。入力を変更せず決定的なJSON/hashと機械可読の安定した検証errorを返す。正常・不足・重複・順序・不正hash・余分なfield・protocol hash不一致・入力不変性を合成入力で検証し、ARCHITECTUREにvalidation-only境界を追記する。実ファイルのhash計算、filesystem走査、CLI、fixture生成、通信、production変更は含めない。実装前A・B設計監査、実装後A・B監査・C判断を必要とする。
+
+**P7.4詳細契約（C判断、A・B再監査GO）:** `validate_phase7_execution_manifest(manifest: Mapping[str, object], protocol: Mapping[str, object] | ValidatedPhase7Protocol) -> ValidatedPhase7ExecutionManifest`。protocolのpublic dataclass属性を信頼せず、毎回データをP7.3 `validate_phase7_protocol()`で再検証し、再計算したJSON/hashを使用する。protocol不適格はP7.3 `Phase7ProtocolValidationError`、manifest不適格は専用`Phase7ExecutionManifestValidationError(ValueError)`に`ProtocolIssue` tupleを格納し、RFC 6901 JSON Pointerと`(path, code)`昇順とする。成功値はfrozen dataclassの`canonical_json`, `sha256`, `protocol_sha256`, `as_dict()`のdeep copy。manifest versionは文字列`phase7_execution_manifest_v1`のみ、rootは`schema_version`, `protocol_sha256`, `outputs`、outputsはlistで各要素`logical_id`, `sha256`のみ。protocol hashは再計算値と一致、output IDは検証済みprotocolの14件と同順、hashは小文字16進64桁。未指定/未知key、重複、不足、余分、順序違反を拒否し、入力を補正しない。JSONはUTF-8、ensure_ascii=False、key sort、固定separator。timestamp/path/host/自己hash等を許さない。raw JSON reader・重複key検出・実ファイルの存在やhash照合は対象外で、宣言値の形式と対応だけを検査する。
+
+manifest error codeは`invalid_protocol_representation`, `invalid_root_type`, `missing_key`, `unknown_key`, `invalid_type`, `invalid_value`, `invalid_sha256`, `protocol_sha256_mismatch`, `invalid_output_id`, `duplicate_value`, `missing_expected_output`, `unexpected_output`, `not_canonical_order`。エラーメッセージに秘密・絶対pathを含めない。合成入力で正常・決定性・入力不変、Mapping/UserDict、偽造protocol、不正型、version、未知/欠落key、protocol hash不一致、14出力の不足・余分・重複・順序違反・hash不正を試験。P7.1–P7.3回帰を維持。ARCHITECTUREにP7.3 validatorとstdlibのみに依存するvalidation-only、filesystem/network/CLI/Streamlit/production/通常ZIP非接続を記録する。
+
+**P7.4偽造containerへの補足（C判断）:** exact `ValidatedPhase7Protocol`は`canonical_json`を重複key拒否で安全に復元してからP7.3で必ず再検証し、`.sha256`は使用しない。非canonicalなJSONでもunique keyを持ちP7.3意味検証に合格すれば、再生成されたJSON/hashを使う。containerが非文字列・不正JSON・重複key等で復元不能ならP7.4 errorの`invalid_protocol_representation`、path `/protocol`で拒否し、subclassも許可しない。復元可能だがP7.3の意味契約に違反するprotocolはP7.3 errorとする。上記は既存containerの内部表現復元に限定し、manifestのraw JSON readerは作成しない。偽造hash・非canonical有効JSON・不正JSON・重複key・不正protocolを回帰試験する。
 
 ## 3. nearest-gene比較
 

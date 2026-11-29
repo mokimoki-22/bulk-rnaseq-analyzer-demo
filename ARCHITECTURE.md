@@ -65,6 +65,7 @@ brim-app/
 ├─ brim_motif_import.py          # 外部ツールのmotif結果の取り込み（Level 3、Phase 6）
 ├─ validation/nearest_gene_comparator.py # Phase 7 P7.1 検証専用・入出力なしのnearest比較
 ├─ validation/phase7_protocol.py   # Phase 7 P7.3 事前protocolのオフライン検証
+├─ validation/phase7_execution_manifest.py # Phase 7 P7.4 宣言hashの照合
 ├─ brim_provenance.py            # manifest、checksum、環境情報
 ├─ references/
 │  ├─ *.csv                      # 既存の自動走査対象（_EXTERNAL_REFS）
@@ -96,6 +97,10 @@ Streamlit、ネットワーク、filesystem、CLI、production moduleを使わ�
 検証・canonical化するが、論文・権利情報の真実性を判断しない。`docs/phase7_case_protocol_template.json`は
 未記入の説明用templateであり、有効な実行資産ではない。後続の検証用ツールは検証済みprotocolを
 消費し、通常app・通常ZIP・RNA-only・core解析には接続しない。
+
+`validation/phase7_execution_manifest.py`はP7.3 validatorと標準ライブラリだけを使う
+検証専用モジュールで、宣言されたID/hashの対応を確認する。実ファイルの存在・内容や
+hashは確認せず、filesystem、network、CLI、Streamlit、production、通常ZIPに接続しない。
 
 **参照データの2系統は意図的に分離する。**
 既存の `references/*.csv` は glob で自動走査され `_EXTERNAL_REFS` に読み込まれる。
