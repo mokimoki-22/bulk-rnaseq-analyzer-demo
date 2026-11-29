@@ -1,7 +1,7 @@
 # PLAN.md — BRIM v2.0 実装計画
 
 - 対応設計書: `docs/BRIM_RNA_ATAC_Integration_Design_v2.md`（版2.0, 2026-09-04）
-- 現在Phase: **Phase 7 P7.1（内部比較core）着手可**
+- 現在Phase: **Phase 7 P7.1完了、P7.2内部CLI着手可**
 - 最終更新: 2026-11-28
 
 ## Current development status
@@ -28,10 +28,11 @@
   これらが完了するまでPhase 6を完了扱いにせず、Phase 7を開始しない。
 
 - **Current phase:** Phase 6完了（2026-11-28）。Phase 7計画はA・BがGO、CがP7.1の内部実装着手を決定（2026-11-28）。外部検証・公開は未着手。
-- **Next task:** P7.1: `validation/nearest_gene_comparator.py`のStreamlit非依存・file I/Oなしの純粋比較関数と`tests/test_phase7_nearest_comparator.py`の決定的synthetic testを実装し、既存ATAC・multiomics回帰を確認する。詳細と受入条件は`docs/phase7_implementation_plan.md` §3。CLI、実データ取得、実HOMER、外部通信、公開・再配布は含まない。完了後はA・B実装後監査を受け、Cが次を決める。
+- **Next task:** P7.2: P7.1のローカル成果物CLIと合成I/O再現性テストのみ。詳細は`docs/phase7_implementation_plan.md` §3のP7.2。既存出力を上書きせず、実データ取得、実HOMER、外部通信、公開・再配布は含めない。完了後はA・B実装後監査を受け、Cが次を決める。
 - **P7.1入力契約（C判断）:** gene_symbolではgene ID単位の比較が曖昧なため、標準化済みのunique canonical gene_idのみを受理し暗黙変換しない。full edgeの`multiple`はpromoter+nearestの整合する証拠のみ許容する。具体的な拒否条件と追加テストはPhase 7計画§3に記録。
 - **P7.1 RNA欠落（C判断）:** RNA結果にないmapped geneはnot-testedと区別して`not_in_rna_results`に保持し、Jaccardから除外。共有ID 0件は停止、80%未満は警告。詳細・テストはPhase 7計画§3。
-- **P7.1進捗（2026-11-28）:** 比較専用純粋関数とsynthetic testを実装。full edgeを入力DAR/referenceから再構築して内容を照合し、未検定・RNA不在・unmappedを区別する。ローカルPython 3.12で新規比較・既存ATAC・multiomicsの77テストが成功。A・Bは未commit実装の再監査でGO。commit後のCIとA・B最終監査は未確認。実データ・CLI・外部通信には未着手。
+- **P7.1完了（2026-11-28）:** 比較専用純粋関数とsynthetic testを実装。full edgeを入力DAR/referenceから再構築して内容を照合し、未検定・RNA不在・unmappedを区別する。ローカルPython 3.12の関連77件と全体308件が成功。実装commit `f6087b0`のGitHub Actions run `46191886709`はUbuntu/Windows × Python 3.11/3.12の4環境すべて成功。A・B最終GO、CがP7.1完了とP7.2着手を判断。実データ・CLI・外部通信には未着手。
+- **P7.2進捗（2026-11-28）:** 検証専用ローカルCLI、排他的予約・未完了/完了marker・hash検証、型付きcontrast/transform settings、合成I/Oテストを実装。実データ・外部通信・公開UIは未使用。関連106件成功、A・B未commit監査GO。commit後CIと最終監査は未確認。
 - **Status:** Phase 4完了（2026-09-20）。commit `d2674ec`のGitHub Actions（run `35507389636`、
   Ubuntu/Windows × Python 3.11/3.12の4環境）は成功。監査役A・Bの指摘（ORA背景遺伝子の
   定義・件数の表示、`mixed_accessibility`の方向非依存ラベル、README/CHANGELOG/PLANの整合、

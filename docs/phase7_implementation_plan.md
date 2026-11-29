@@ -1,6 +1,6 @@
 # Phase 7: 検証と公開準備の計画
 
-- 状態: 監査役A・B計画GO、CがP7.1の内部実装着手を決定（2026-11-28）。外部検証・公開は未着手。
+- 状態: P7.1はA・B最終GO・CI成功で完了、CがP7.2内部CLIへの着手を決定（2026-11-28）。外部検証・公開は未着手。
 - 判断: 監査役C（2026-11-28）。Phase 6はA・B GO、CI・手動確認後に完了。
 - 制約: AGENTS.mdのI-1〜I-6を維持し、アプリに新たな通信、外部実行、依存を追加しない。検証ゲートと公開ゲートを分離する。
 
@@ -27,6 +27,14 @@
 本体UI/通常ZIPとは別に`validation/nearest_gene_comparator.py`のStreamlit非依存純粋関数、将来の`scripts/run_phase7_nearest_comparison.py`ローカルCLI、`tests/test_phase7_nearest_comparator.py`を用いる。必須`--output-dir`配下へ成果物を保存し、データ/派生表のcommit・releaseは再配布許可後のみ。入力は標準RNA/DAR、同一reference annotation（species/build/release/checksum）、contrast/threshold、TSS候補、full-BRIM edge。fullはpromoter（上流2000・下流500 bp）+ nearest TSS（最大100000 bp）とし、user-provided mapping混入時は停止する。nearest-onlyは同じDAR/TSS/build/距離を使いpromoterを含まない。最短距離tie候補を全保存しcanonical gene_id辞書順で1候補選択、候補なし/距離外は`unmapped_max_distance`。元の一対多edgeは不変。
 
 **P7.1（最初の内部作業）:** 上記の比較用純粋関数と決定的synthetic testsのみ。DataFrameと明示settingsを入力とし、file I/O・CLI・実case protocol/fixture generator・HOMER公開UI変更は含めない。schema/version、列・return・順序をdocstringに記録し、tie/unmapped、一対多不変、3種の未検定とtested/unmapped、mixed、core class、入力不正と入力順独立を検証する。新規テストと既存`test_atac.py`・`test_multiomics.py`を実行し、A・B実装後監査を得る。次の作業はCが別途判断する。
+
+**P7.2（C判断）:** `scripts/run_phase7_nearest_comparison.py`を追加し、RNA/DAR/reference/full-edge CSVとsettings JSON、必須`--output-dir`を明示的に受けて比較結果をcanonicalなローカル成果物に書く。RNAの`gene_id_type`をsettingsで明示、full edgeのlist列は`mapping_methods_json`/`mapping_evidence_types_json`のJSON配列のみ受理し推測やPython reprは拒否。出力先は存在しない新規directoryだけ。時刻・ホスト名・絶対pathを出さず、入力・出力hash、固定settings、build/release、集計・警告を記録する。2つの新規出力先で合成入力の科学成果物とsummaryがbyte/hash一致すること、不正JSON・ID・欠損入力・既存outputを拒否することを確認。P7.1・P7.2・ATAC・multiomicsテストとA/B実装後監査を必須とする。実データ、HOMER、ネットワーク、公開は含まない。
+
+**P7.2出力安全性（C判断）:** 同一親のstagingで全成果物を作成・hash確認後、final directoryを排他的`mkdir`で予約し、ランダムtoken入り`_BRIM_COMPARISON_INCOMPLETE.json`を排他的作成する。stagingの完全ファイルは`os.link`等の既存destinationを置換しない方法で公開。最後に同じtoken、summaryのSHA-256、artifact hashesを含む`_BRIM_COMPARISON_COMPLETE.json`を排他的作成する。INCOMPLETEは保持し、COMPLETEの存在・token一致・hash検証が有効条件。途中失敗時に予約済みfinal directoryを自動削除せず、再利用・上書きを拒否して手動調査を求める。stagingのみ安全にcleanupする。既存output拒否・中断・destination競合の試験を追加し、token入りsentinelは2回のbyte一致比較から除く。
+
+P7.2ではproductionの`brim_atac.py`/`brim_multiomics.py`の計算・UI・通常exportを変更しない。比較専用P7.1モジュールのみを限定拡張し、各方式で既存integration/classify/summaryを1回ずつ呼んだ結果を返す。成果物`comparison_summary.json`のhash一覧は自己参照を避け同JSON自身を除く全成果物を対象とし、scopeと対象名を記録。summary自身は外部テストで2回のSHA-256一致を確認する（C判断）。
+
+P7.2 settingsは`schema_version`、`gene_id_type`、`genome_build`、`reference_release`、`max_distance`、`promoter_upstream`、`promoter_downstream`、`thresholds`、`rna_contrast`、`atac_contrast`、`rna_lfc_inverted`、`atac_lfc_inverted`、`transform_log`のexact keysのみ。contrastは`reference`・`test`を明示し各群が異なり両方式の順序が完全一致することを要求。各ラベルはUnicode文字/数字/space/`_-.`だけの1〜128文字とし、path、URI、control文字、`..`は拒否。日付的な群名自体は許す。反転flagはJSON boolean必須。`transform_log`はrna/atacの各1要素typed配列で、反転falseは`operation: none`のみ、trueは`negate_log2_fold_change`、`reason_code: source_contrast_reversed`、逆順のsource/result contrastのみ。自由記述や未知キーは禁止。CLIはLFCを自動反転せず宣言をsummaryへ保存する（C判断）。
 
 **P7.1入力契約の明確化（C判断）:** RNAは`attrs['gene_id_type']=='gene_id'`の標準化済みデータのみ、`gene_key`は非欠損・空白なし・unique。comparatorはversion suffix除去やalias/ID変換を行わない。TSS referenceのgene_idも非欠損・空白なし・uniqueとし、複数TSS行やedgeのreference ID不一致は拒否する。gene_symbolは表示用であり比較キーにしない。symbol入力や複数TSSの対応は別途変換契約・A/B/C判断を要する。
 

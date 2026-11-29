@@ -102,14 +102,15 @@ def _validate(rna, peaks, genes, full, settings):
 
 def _gene_classes(rna, edges, thresholds):
     if edges.empty:
-        return {}
+        return pd.DataFrame(), {}
     joined = multi.integrate_peak_gene_edges(rna, edges, thresholds)
     if joined.empty:
-        return {}
+        return pd.DataFrame(), {}
     classified = multi.classify_integration_edges(joined, thresholds)
     summary = multi.summarize_integration_by_gene(classified, thresholds)
     mapped = set(edges['gene_id'])
-    return dict(summary.loc[summary['gene_key'].isin(mapped), ['gene_key', 'integration_class']].itertuples(index=False, name=None))
+    summary = summary.loc[summary['gene_key'].isin(mapped)].reset_index(drop=True)
+    return summary, dict(summary[['gene_key', 'integration_class']].itertuples(index=False, name=None))
 
 
 def aggregate_comparison(comparison: pd.DataFrame) -> dict:
@@ -174,8 +175,8 @@ def compare_nearest(rna: pd.DataFrame, peaks: pd.DataFrame, genes: pd.DataFrame,
     shared = universe & rna_ids
     if not shared:
         raise ValueError(f'No shared RNA/mapped gene IDs: mapped={len(universe)}, RNA={len(rna_ids)}, shared=0')
-    full_classes = _gene_classes(rna, full_edges, settings['thresholds'])
-    near_classes = _gene_classes(rna, nearest, settings['thresholds'])
+    full_summary, full_classes = _gene_classes(rna, full_edges, settings['thresholds'])
+    near_summary, near_classes = _gene_classes(rna, nearest, settings['thresholds'])
     def status(gene, mapped, classes, absent):
         return absent if gene not in mapped else ABSENT if gene not in rna_ids else classes[gene]
     rows = [{'gene_id': g, 'rna_present': g in rna_ids,
@@ -197,4 +198,5 @@ def compare_nearest(rna: pd.DataFrame, peaks: pd.DataFrame, genes: pd.DataFrame,
                'unmapped_peak_ids': sorted(set(peaks['peak_id']) - set(nearest['peak_id'])),
                'tied_peak_count': int((candidates.groupby('peak_id').size() > 1).sum())}
     return {'candidates': candidates, 'nearest_edges': nearest, 'peak_mapping': peak_mapping,
+            'full_gene_summary': full_summary, 'nearest_gene_summary': near_summary,
             'gene_comparison': comparison, **aggregates, 'summary': summary}

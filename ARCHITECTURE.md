@@ -77,7 +77,8 @@ brim-app/
 │  └─ BRIM_ATAC_DAR.csv
 ├─ scripts/
 │  ├─ build_gene_annotations.py
-│  └─ benchmark_atac_mapping.py
+│  ├─ benchmark_atac_mapping.py
+│  └─ run_phase7_nearest_comparison.py # 検証専用CLI、完了markerとhash付きローカル出力
 ├─ tests/
 │  ├─ test_atac.py
 │  └─ test_provenance.py
