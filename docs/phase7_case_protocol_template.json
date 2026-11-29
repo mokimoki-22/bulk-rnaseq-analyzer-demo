@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case_id": "__REQUIRED_CASE_ID__",
+  "study": {"paper_identifiers": {"doi": "__REQUIRED_DOI_OR_NULL__", "pmid": null}, "accession": "__REQUIRED_ACCESSION__", "dataset_version": "__REQUIRED_VERSION__", "source_url": "__REQUIRED_HTTPS_URL__"},
+  "rights": {"source_use_status": "__REQUIRED_USE_REVIEW__", "redistribution_status": "__REQUIRED_REDISTRIBUTION_REVIEW__", "metadata_human_review": "__REQUIRED_METADATA_REVIEW__", "license_human_review": "__REQUIRED_LICENSE_REVIEW__", "user_local_processing_authorization": "__REQUIRED_USER_AUTHORIZATION__", "license_label": "__REQUIRED_LICENSE_LABEL__", "license_url": "__REQUIRED_LICENSE_URL__"},
+  "inputs": [],
+  "genome": {"species": "__REQUIRED_SPECIES__", "build": "__REQUIRED_BUILD__", "reference_release": "__REQUIRED_RELEASE__", "reference_sha256": "__REQUIRED_SHA256__"},
+  "gene_id_contract": {"rna_gene_id_type": "gene_id", "reference_gene_id_type": "gene_id", "matching_rule": "exact", "transform": "none"},
+  "coordinate_contract": {"input_coordinate_system": "__REQUIRED_COORDINATES__", "analysis_coordinate_system": "zero_based_half_open", "input_chromosome_style": "__REQUIRED_CHROMOSOME_STYLE__", "analysis_chromosome_style": "__REQUIRED_CHROMOSOME_STYLE__", "coordinate_transform": "__REQUIRED_COORDINATE_TRANSFORM__", "chromosome_transform": "__REQUIRED_CHROMOSOME_TRANSFORM__"},
+  "analysis": {"primary_contrast": {"reference": "__REQUIRED_REFERENCE__", "test": "__REQUIRED_TEST__"}, "rna_contrast": {"reference": "__REQUIRED_REFERENCE__", "test": "__REQUIRED_TEST__"}, "atac_contrast": {"reference": "__REQUIRED_REFERENCE__", "test": "__REQUIRED_TEST__"}, "rna_lfc_inverted": false, "atac_lfc_inverted": false, "transform_log": {"rna": [{"operation": "none"}], "atac": [{"operation": "none"}]}, "thresholds": {"rna_padj": "__REQUIRED_THRESHOLD__", "rna_lfc": "__REQUIRED_THRESHOLD__", "atac_padj": "__REQUIRED_THRESHOLD__", "atac_lfc": "__REQUIRED_THRESHOLD__"}, "mapping": {"promoter_upstream": 2000, "promoter_downstream": 500, "nearest_max_distance": 100000}},
+  "sample_pairs": [],
+  "fixture_selection": {"selection_rule": "explicit_predeclared_ids", "selection_uses_results": false, "sample_pair_ids": [], "rna_gene_ids": [], "atac_peak_ids": []},
+  "anchors": [],
+  "expected_outputs": []
+}

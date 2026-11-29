@@ -1,7 +1,7 @@
 # PLAN.md — BRIM v2.0 実装計画
 
 - 対応設計書: `docs/BRIM_RNA_ATAC_Integration_Design_v2.md`（版2.0, 2026-09-04）
-- 現在Phase: **Phase 7 P7.1完了、P7.2内部CLI着手可**
+- 現在Phase: **Phase 7 P7.2完了、P7.3内部検証機能を実装中**
 - 最終更新: 2026-11-28
 
 ## Current development status
@@ -27,13 +27,14 @@
 - **Phase 6で残っていた作業（2026-10-02時点）:** この実サンプルの手動UI経路確認に加え、motif結果ファイルの実アップロード経路と監査役A・Bの最終監査。
   これらが完了するまでPhase 6を完了扱いにせず、Phase 7を開始しない。
 
-- **Current phase:** Phase 6完了（2026-11-28）。Phase 7計画はA・BがGO、CがP7.1の内部実装着手を決定（2026-11-28）。外部検証・公開は未着手。
+- **Current phase:** Phase 6完了。Phase 7 P7.2まで完了、P7.3の設計監査GO・実装中。外部検証・公開は未着手。
 - **Next task:** P7.3: 実データを使わないcase protocolの未記入テンプレート、offline validator、合成テストのみ。詳細は`docs/phase7_implementation_plan.md`のP7.3。実装前にA・B設計監査、完了後にA・B実装後監査とC判断を受ける。実データ取得、実HOMER、外部通信、公開・再配布は別途ユーザーの明示許可が必要。
 - **P7.1入力契約（C判断）:** gene_symbolではgene ID単位の比較が曖昧なため、標準化済みのunique canonical gene_idのみを受理し暗黙変換しない。full edgeの`multiple`はpromoter+nearestの整合する証拠のみ許容する。具体的な拒否条件と追加テストはPhase 7計画§3に記録。
 - **P7.1 RNA欠落（C判断）:** RNA結果にないmapped geneはnot-testedと区別して`not_in_rna_results`に保持し、Jaccardから除外。共有ID 0件は停止、80%未満は警告。詳細・テストはPhase 7計画§3。
 - **P7.1完了（2026-11-28）:** 比較専用純粋関数とsynthetic testを実装。full edgeを入力DAR/referenceから再構築して内容を照合し、未検定・RNA不在・unmappedを区別する。ローカルPython 3.12の関連77件と全体308件が成功。実装commit `f6087b0`のGitHub Actions run `46191886709`はUbuntu/Windows × Python 3.11/3.12の4環境すべて成功。A・B最終GO、CがP7.1完了とP7.2着手を判断。実データ・CLI・外部通信には未着手。
 - **P7.2完了（2026-11-28）:** 検証専用ローカルCLI、排他的予約・未完了/完了marker・hash検証、型付きcontrast/transform settings、合成I/Oテストを実装。関連106件成功。実装commit `cdaf2a0`のGitHub Actions run `46217008356`はUbuntu/Windows × Python 3.11/3.12の4環境すべて成功、A・B最終監査GO、Cが完了とP7.3の限定着手を判断。実データ検証・HOMER互換性確認・公開は未完了。
-- **P7.3設計（2026-11-28）:** A・B事前監査で詳細契約の固定を要請。Cは事前protocolと実行後manifestを分離し、前者のみの純粋offline validatorと未記入templateを設計。A・Bは再監査で限定実装にGO。実装・実装後監査は未着手。契約は`docs/phase7_implementation_plan.md`のP7.3事前契約を参照。
+- **P7.3設計（2026-11-28）:** A・B事前監査で詳細契約の固定を要請。Cは事前protocolと実行後manifestを分離し、前者のみの純粋offline validatorと未記入templateを設計。A・Bは再監査で限定実装にGO。実装中、実装後監査は未着手。契約は`docs/phase7_implementation_plan.md`のP7.3事前契約を参照。
+- **P7.3進捗:** 未記入templateと検証専用offline validatorを実装。A・Bの未commit監査で指摘された異常型の扱いを修正し、双方が再監査GO。Python 3.12関連157件成功（分散推定の警告3件）。commit後の4環境CI、A・B最終監査、C判断が必要。実データ取得・外部通信・公開は行っていない。
 - **Status:** Phase 4完了（2026-09-20）。commit `d2674ec`のGitHub Actions（run `35507389636`、
   Ubuntu/Windows × Python 3.11/3.12の4環境）は成功。監査役A・Bの指摘（ORA背景遺伝子の
   定義・件数の表示、`mixed_accessibility`の方向非依存ラベル、README/CHANGELOG/PLANの整合、
