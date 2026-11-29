@@ -1,6 +1,6 @@
 # Phase 7: 検証と公開準備の計画
 
-- 状態: P7.1はA・B最終GO・CI成功で完了、CがP7.2内部CLIへの着手を決定（2026-11-28）。外部検証・公開は未着手。
+- 状態: P7.3はA・B最終GO・CI成功で完了、CがP7.4の限定作業を判断。外部検証・公開は未着手。
 - 判断: 監査役C（2026-11-28）。Phase 6はA・B GO、CI・手動確認後に完了。
 - 制約: AGENTS.mdのI-1〜I-6を維持し、アプリに新たな通信、外部実行、依存を追加しない。検証ゲートと公開ゲートを分離する。
 
@@ -42,6 +42,8 @@
 **C追補・P7.3 v1詳細:** 座標契約のexact keysは`input_coordinate_system`, `analysis_coordinate_system`, `input_chromosome_style`, `analysis_chromosome_style`, `coordinate_transform`, `chromosome_transform`。analysisは`zero_based_half_open`、coordinate transformは`none`または`one_based_closed_to_zero_based_half_open`、chromosome transformは`none`/`add_chr_prefix`/`remove_chr_prefix`。入出力と整合する2操作の同時指定を許し、liftoverは禁止。case/logical/pair/anchor IDはASCII `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`、gene/peak/sample IDは`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`、exact case-sensitive照合。group/species/build/release/license labelはNFC済み1–128字、Unicode英数開始、Unicode英数/space/`_-.`のみ、前後space不可。TF方向は`expression_up`, `expression_down`, `motif_enriched`, `motif_depleted`、RNAは`up/down`、ATACは`opening/closing`。DOIは小文字`^10\.[0-9]{4,9}/[-._;()/:a-z0-9]+$`、PMIDは`^[1-9][0-9]{0,8}$`。URLは小文字scheme/ASCII hostのHTTPS、credential/port/query/fragmentなし、安全なpath segmentのみ。URL本文、認証token、reviewer名、自由note、ローカルpathを保存しない。
 
 配列はinputsをrole順（rna_counts、rna_metadata、atac_counts、atac_metadata、reference_annotation）、sample_pairsをpair_id順、fixture各ID listを辞書順、anchorsをanchor_id順とする。expected_outputsは次のartifact_kindを各1件、記載順としlogical IDは一意: `nearest_peak_candidates_csv`, `nearest_only_edges_csv`, `full_brim_gene_summary_csv`, `nearest_only_gene_summary_csv`, `peak_mapping_comparison_csv`, `gene_comparison_csv`, `all_class_crosstab_csv`, `tested_class_crosstab_csv`, `not_tested_involved_crosstab_csv`, `not_in_rna_results_involved_crosstab_csv`, `class_jaccard_csv`, `comparison_summary_json`, `fixture_manifest_json`, `anchor_evidence_csv`。最初の12件のcontract_versionは`phase7_nearest_comparison_v1`、最後の2件はそれぞれ`phase7_fixture_manifest_v1`、`phase7_anchor_evidence_v1`。execution manifestは自己hashを除く別sidecar。順序補正や暗黙変換をせず不正として拒否する。
+
+**P7.3完了・P7.4（C判断）:** P7.3はcommit `8850d07`、関連157件、CI run `46222558379`の4環境成功、A・B最終GOをもって完了。P7.4は`validation/phase7_execution_manifest.py`とsynthetic testsに限定し、validated protocolとexecution manifest Mappingの純粋な照合・canonical化のみを行う。manifest exact keysは`schema_version`, `protocol_sha256`, `outputs`、各outputは`logical_id`, `sha256`のみ。protocol hashの一致、P7.3の14 output IDの完全一致・重複なし・canonical順、小文字SHA-256を要求し、時刻・host・path・manifest自身のhashは許さない。入力を変更せず決定的なJSON/hashと機械可読の安定した検証errorを返す。正常・不足・重複・順序・不正hash・余分なfield・protocol hash不一致・入力不変性を合成入力で検証し、ARCHITECTUREにvalidation-only境界を追記する。実ファイルのhash計算、filesystem走査、CLI、fixture生成、通信、production変更は含めない。実装前A・B設計監査、実装後A・B監査・C判断を必要とする。
 
 ## 3. nearest-gene比較
 
