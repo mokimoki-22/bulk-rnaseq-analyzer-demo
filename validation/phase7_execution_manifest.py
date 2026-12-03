@@ -124,11 +124,23 @@ def validate_phase7_execution_manifest(manifest: Mapping[str, object],
             return False
         return True
 
-    root = object_fields(manifest, {'schema_version', 'protocol_sha256', 'outputs'}, '')
+    protocol_v2 = validated.as_dict()['schema_version'] == 2
+    keys = {'schema_version', 'protocol_sha256', 'outputs'}
+    if protocol_v2:
+        keys.add('replicate_warnings')
+    root = object_fields(manifest, keys, '')
     if not isinstance(root.get('schema_version'), str):
         add('invalid_type', '/schema_version')
-    elif root['schema_version'] != _VERSION:
+    elif root['schema_version'] != ('phase7_execution_manifest_v2' if protocol_v2 else _VERSION):
         add('invalid_value', '/schema_version')
+    if protocol_v2:
+        try:
+            warnings_json = json.dumps(root.get('replicate_warnings'), sort_keys=True, separators=(',', ':'), allow_nan=False)
+            expected_warnings_json = json.dumps(validated.replicate_warnings, sort_keys=True, separators=(',', ':'), allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            warnings_json, expected_warnings_json = None, ''
+        if warnings_json != expected_warnings_json:
+            add('replicate_warnings_mismatch', '/replicate_warnings')
     digest = root.get('protocol_sha256')
     if sha(digest, '/protocol_sha256') and digest != validated.sha256:
         add('protocol_sha256_mismatch', '/protocol_sha256')
@@ -161,5 +173,7 @@ def validate_phase7_execution_manifest(manifest: Mapping[str, object],
     if issues:
         raise Phase7ExecutionManifestValidationError(issues)
     clean = {'schema_version': root['schema_version'], 'protocol_sha256': digest, 'outputs': plain_outputs}
+    if protocol_v2:
+        clean['replicate_warnings'] = validated.replicate_warnings
     canonical = json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
     return ValidatedPhase7ExecutionManifest(canonical, hashlib.sha256(canonical.encode('utf-8')).hexdigest(), validated.sha256)

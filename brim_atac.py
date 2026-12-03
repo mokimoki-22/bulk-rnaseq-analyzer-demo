@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+import gzip
 import hashlib
 import io
 import json
@@ -111,14 +115,96 @@ def _transform_record(name: str, affected_rows: int, total_rows: int,
     }
 
 
-def _read_frame(file_obj: BinaryIO | TextIO | bytes | str, sep: str) -> pd.DataFrame:
+def _read_frame(file_obj: BinaryIO | TextIO | bytes | str, sep: str, *, dtype=None, compression="infer") -> pd.DataFrame:
     if sep not in {",", "\t"}:
         raise ValueError("Separator must be comma or tab.")
     if isinstance(file_obj, bytes):
         file_obj = io.BytesIO(file_obj)
     if hasattr(file_obj, "seek"):
         file_obj.seek(0)
-    return pd.read_csv(file_obj, sep=sep)
+    return pd.read_csv(file_obj, sep=sep, dtype=dtype, compression=compression)
+
+
+def _validated_counts(values: pd.DataFrame) -> pd.DataFrame:
+    """Validate original count values before converting to signed int64."""
+    maximum = np.iinfo(np.int64).max
+    def convert(value: Any) -> int:
+        message = "Counts must be non-negative integers without missing values and within int64 range."
+        if isinstance(value, (bool, np.bool_)):
+            raise PeakCountMatrixError(message)
+        # Floats at this boundary can already have lost an adjacent integer.
+        if isinstance(value, (float, np.floating)):
+            precision = np.finfo(type(value)).nmant + 1
+            if abs(value) >= 2**precision:
+                raise PeakCountMatrixError("Large floating-point counts cannot be validated exactly; supply integer values.")
+        token = str(value).strip()
+        if len(token) > 256 or not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", token):
+            raise PeakCountMatrixError(message)
+        try:
+            number = Decimal(token)
+            if (not number.is_finite() or number < 0 or number > maximum
+                    or number != number.to_integral_value()):
+                raise PeakCountMatrixError(message)
+            return int(number)
+        except (InvalidOperation, ValueError, OverflowError):
+            raise PeakCountMatrixError(message) from None
+    return pd.DataFrame({column: [convert(value) for value in values[column].to_numpy()]
+                         for column in values.columns}, index=values.index, dtype=np.int64)
+
+
+def _coordinate_integer(value: Any, label: str) -> int:
+    """Parse a coordinate without first rounding through floating point."""
+    message = f"{label} must contain integers within int64 range; {label} >= 0 is required."
+    if isinstance(value, (bool, np.bool_)):
+        raise CoordinateSystemError(message)
+    if isinstance(value, (float, np.floating)):
+        if abs(value) >= 2 ** (np.finfo(type(value)).nmant + 1):
+            raise CoordinateSystemError(f"{label} floating-point value cannot be validated exactly.")
+    token = str(value).strip()
+    if len(token) > 256 or not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", token):
+        raise CoordinateSystemError(message)
+    try:
+        number = Decimal(token)
+        if (not number.is_finite() or number < 0 or number > np.iinfo(np.int64).max
+                or number != number.to_integral_value()):
+            raise CoordinateSystemError(message)
+        return int(number)
+    except (InvalidOperation, ValueError, OverflowError):
+        raise CoordinateSystemError(message) from None
+
+
+def _window_size(value: Any, label: str) -> Fraction:
+    """Keep fractional window boundaries exact rather than rounding them."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating, Decimal)):
+        raise ValueError(f"{label} must be a finite non-negative number.")
+    if isinstance(value, (float, np.floating)) and abs(value) >= 2 ** (np.finfo(type(value)).nmant + 1):
+        raise ValueError(f"{label} floating-point value cannot be validated exactly.")
+    try:
+        number = Decimal(str(value))
+        if not number.is_finite() or number < 0 or number > np.iinfo(np.int64).max or number.as_tuple().exponent < -256:
+            raise ValueError(f"{label} must be a finite non-negative number within the supported range.")
+        return Fraction(number)
+    except (InvalidOperation, OverflowError):
+        raise ValueError(f"{label} must be a finite non-negative number.") from None
+
+
+def _read_frame_pair(file_obj: BinaryIO | TextIO | bytes | str, sep: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Parse inferred and textual views of exactly the same input snapshot."""
+    compression = "infer"
+    if not isinstance(file_obj, bytes) and not hasattr(file_obj, "read"):
+        from pandas.io.common import infer_compression
+        compression = infer_compression(str(file_obj), "infer")
+    if isinstance(file_obj, bytes):
+        snapshot = file_obj
+    elif hasattr(file_obj, "read"):
+        if hasattr(file_obj, "seekable") and file_obj.seekable():
+            file_obj.seek(0)
+        snapshot = file_obj.read()
+    else:
+        snapshot = Path(file_obj).read_bytes()
+    source = io.StringIO(snapshot) if isinstance(snapshot, str) else io.BytesIO(snapshot)
+    return (_read_frame(source, sep, compression=compression),
+            _read_frame(source, sep, dtype=str, compression=compression))
 
 
 def parse_peak_coordinates(index_or_columns: pd.Index | pd.Series | pd.DataFrame | Sequence[str],
@@ -146,11 +232,9 @@ def parse_peak_coordinates(index_or_columns: pd.Index | pd.Series | pd.DataFrame
         result = parsed
     result["chrom"] = result["chrom"].astype(str).str.strip()
     for column in ("start", "end"):
-        numeric = pd.to_numeric(result[column], errors="coerce")
-        if (numeric.isna().any() or not np.isfinite(numeric).all()
-                or not np.equal(numeric, np.floor(numeric)).all()):
-            raise CoordinateSystemError(f"{column} must contain integers.")
-        result[column] = numeric.astype(np.int64)
+        result[column] = pd.Series([_coordinate_integer(value, column)
+                                    for value in result[column].to_numpy()],
+                                   index=result.index, dtype=np.int64)
     if (result["chrom"] == "").any():
         raise CoordinateSystemError("Coordinates require non-empty chrom.")
     if coordinate_system == "0-based":
@@ -167,21 +251,23 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
     """Read and validate an integer peak-by-sample count matrix."""
     if coordinate_system not in {"0-based", "1-based"}:
         raise CoordinateSystemError("coordinate_system must be '0-based' or '1-based'.")
-    raw = _read_frame(file_obj, sep)
+    # Preserve the historical coordinate dtype inference, but read count
+    # tokens separately so pandas cannot round them before validation.
+    raw, raw_tokens = _read_frame_pair(file_obj, sep)
     if coordinate_column_mode == "index":
         if raw.shape[1] < 2:
             raise PeakCountMatrixError("Index mode requires a coordinate column and samples.")
         coordinates = parse_peak_coordinates(raw.iloc[:, 0].astype(str), coordinate_system)
-        values = raw.iloc[:, 1:].copy()
+        values = raw_tokens.iloc[:, 1:].copy()
     elif coordinate_column_mode == "columns":
         lowered = {str(column).strip().lower(): column for column in raw.columns}
         if not all(name in lowered for name in ("chrom", "start", "end")):
             raise PeakCountMatrixError("Column mode requires chrom, start, and end.")
         source_columns = [lowered[name] for name in ("chrom", "start", "end")]
-        coordinates = parse_peak_coordinates(
-            raw[source_columns].set_axis(["chrom", "start", "end"], axis=1), coordinate_system,
-        )
-        values = raw.drop(columns=source_columns)
+        coordinate_source = raw[source_columns].copy()
+        coordinate_source[source_columns[1:]] = raw_tokens[source_columns[1:]]
+        coordinates = parse_peak_coordinates(coordinate_source.set_axis(["chrom", "start", "end"], axis=1), coordinate_system)
+        values = raw_tokens.drop(columns=source_columns)
     else:
         raise PeakCountMatrixError("coordinate_column_mode must be 'index' or 'columns'.")
     transforms: list[dict[str, Any]] = []
@@ -199,11 +285,8 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
         ))
     if values.empty or values.columns.duplicated().any():
         raise PeakCountMatrixError("At least one uniquely named sample column is required.")
-    numeric = values.apply(pd.to_numeric, errors="coerce")
-    if (numeric.isna().any().any() or not np.isfinite(numeric.to_numpy()).all()
-            or (numeric < 0).any().any() or not np.equal(numeric, np.floor(numeric)).all().all()):
-        raise PeakCountMatrixError("Counts must be non-negative integers without missing values.")
-    if (numeric.sum(axis=0) == 0).any():
+    numeric = _validated_counts(values)
+    if not (numeric > 0).any(axis=0).all():
         raise PeakCountMatrixError("Every sample must have a positive library size.")
     result = pd.concat([coordinates, numeric.astype(np.int64).reset_index(drop=True)], axis=1)
     if result["peak_id"].duplicated().any():
@@ -298,10 +381,13 @@ def run_dar(counts_df: pd.DataFrame, metadata: pd.DataFrame, ref_condition: str,
             test_condition: str, normalization: str, n_cpus: int,
             padj_threshold: float, lfc_threshold: float,
             prefilter_enabled: bool = False, prefilter_total_count: int = 10,
-            size_factors: Mapping[str, float] | pd.Series | None = None) -> pd.DataFrame:
+            size_factors: Mapping[str, float] | pd.Series | None = None, *,
+            allow_single_replicate: bool = False) -> pd.DataFrame:
     """Estimate DARs with an explicitly selected normalization method."""
     if normalization not in NORMALIZATIONS:
         raise ValueError("Unsupported normalization. Explicitly select a documented method.")
+    if type(allow_single_replicate) is not bool:
+        raise ValueError("allow_single_replicate must be a boolean.")
     if n_cpus < 1:
         raise ValueError("n_cpus must be at least 1.")
     if prefilter_total_count < 0:
@@ -319,25 +405,32 @@ def run_dar(counts_df: pd.DataFrame, metadata: pd.DataFrame, ref_condition: str,
     sample_columns = [column for column in counts_df.columns if column not in required]
     selected_metadata = metadata.loc[metadata["condition"].isin([ref_condition, test_condition])].copy()
     group_counts = selected_metadata["condition"].value_counts()
-    if any(group_counts.get(group, 0) < 2 for group in (ref_condition, test_condition)):
+    if any(group_counts.get(group, 0) < 1 for group in (ref_condition, test_condition)):
+        raise InsufficientSampleError("Both contrast groups must contain at least one sample.")
+    if not allow_single_replicate and any(group_counts.get(group, 0) < 2 for group in (ref_condition, test_condition)):
         raise InsufficientSampleError("DAR requires at least two samples in each contrast group.")
+    if sum(group_counts.get(group, 0) for group in (ref_condition, test_condition)) <= 2:
+        raise InsufficientSampleError("DAR cannot estimate dispersion when both groups have only one sample. Add biological replicates.")
     missing = selected_metadata.index.difference(sample_columns)
     if len(missing):
         raise PeakCountMatrixError("Metadata samples missing from count matrix: " + ", ".join(map(str, missing)))
-    values = counts_df.set_index("peak_id").loc[:, selected_metadata.index].apply(pd.to_numeric, errors="coerce")
-    if (values.isna().any().any() or not np.isfinite(values.to_numpy()).all() or (values < 0).any().any()
-            or not np.equal(values, np.floor(values)).all().all()):
-        raise PeakCountMatrixError("Counts must be non-negative integers without missing values.")
-    values = values.astype(np.int64)
+    values = _validated_counts(counts_df.set_index("peak_id").loc[:, selected_metadata.index])
     if prefilter_enabled:
-        keep = values.sum(axis=1) >= prefilter_total_count
+        keep = pd.Series((sum(map(int, row)) >= prefilter_total_count
+                          for row in values.itertuples(index=False, name=None)), index=values.index)
     else:
         keep = pd.Series(True, index=values.index)
     filtered = values.loc[keep]
     if filtered.empty:
         raise PeakCountMatrixError("Pre-filtering removed every peak.")
-    if filtered.sum(axis=0).eq(0).any():
+    library_totals = [sum(map(int, filtered[column])) for column in filtered.columns]
+    if any(total == 0 for total in library_totals):
         raise PeakCountMatrixError("Every selected sample must retain a positive library size after filtering.")
+    # PyDESeq2 uses floating point calculations; larger totals cannot be
+    # represented as consecutive integers in float64. Fail before the engine.
+    if (any(total > 2**53 for total in library_totals)
+            or any(sum(map(int, row)) > 2**53 for row in filtered.itertuples(index=False, name=None))):
+        raise PeakCountMatrixError("Selected count totals exceed the safe integer range for float64 analysis.")
     from pydeseq2.dds import DeseqDataSet
     from pydeseq2.ds import DeseqStats
     dds = DeseqDataSet(counts=filtered.T, metadata=selected_metadata, design="~condition",
@@ -351,7 +444,7 @@ def run_dar(counts_df: pd.DataFrame, metadata: pd.DataFrame, ref_condition: str,
         if normalization == "total_reads_in_peaks":
             if size_factors is not None:
                 raise ValueError("size_factors may only be supplied with user_supplied_size_factors.")
-            libraries = filtered.sum(axis=0).astype(float)
+            libraries = pd.Series(library_totals, index=filtered.columns, dtype=float)
             fitted_factors = libraries / float(np.exp(np.log(libraries).mean()))
         else:
             fitted_factors = _validate_size_factors(size_factors, selected_metadata.index)
@@ -365,8 +458,10 @@ def run_dar(counts_df: pd.DataFrame, metadata: pd.DataFrame, ref_condition: str,
     result = _standard_dar(coordinates.join(raw).reset_index(), "count_matrix",
                            padj_threshold, lfc_threshold).sort_values("padj", kind="stable")
     minimum_n = min(group_counts[ref_condition], group_counts[test_condition])
-    if minimum_n == 2:
-        warnings = ["At least one group has n=2; dispersion estimates are unstable and results are exploratory."]
+    if minimum_n == 1:
+        warnings = ["At least one group has n=1; its within-group variability cannot be assessed. At least 3 independent biological samples per group are recommended. Sample counts reflect assigned columns, not proven independence. / 1検体の群では群内のばらつきを評価できません。各群3検体以上を推奨します。列数は生物学的独立性を保証しません。"]
+    elif minimum_n == 2:
+        warnings = ["At least one group has n=2; dispersion estimates are unstable and results are exploratory. At least 3 independent biological samples per group are recommended. Sample counts reflect assigned columns, not proven independence. / 2検体の群では推定が不安定になり得ます。各群3検体以上を推奨します。列数は生物学的独立性を保証しません。"]
     elif minimum_n == 3:
         warnings = ["At least one group has n=3; statistical power is limited for ATAC-seq."]
     else:
@@ -390,14 +485,20 @@ def read_dar_table(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
                    coordinate_system: str,
                    column_map: Mapping[str, str] | None = None) -> pd.DataFrame:
     """Read a DAR table; ``column_map`` maps standard names to source names."""
-    raw = _read_frame(file_obj, sep)
-    renamed = raw.rename(columns={source: target for target, source in (column_map or {}).items()})
+    raw, raw_tokens = _read_frame_pair(file_obj, sep)
+    mapping = {source: target for target, source in (column_map or {}).items()}
+    renamed = raw.rename(columns=mapping)
+    tokens = raw_tokens.rename(columns=mapping)
     normalized = {str(column).strip().lower(): column for column in renamed.columns}
     for target, aliases in DAR_ALIASES.items():
         if target not in renamed:
             matches = [normalized[alias] for alias in aliases if alias in normalized]
             if len(matches) == 1:
                 renamed = renamed.rename(columns={matches[0]: target})
+                tokens = tokens.rename(columns={matches[0]: target})
+    for column in ("start", "end"):
+        if column in renamed and column in tokens:
+            renamed[column] = tokens[column]
     validation = validate_dar_table(renamed, coordinate_system, padj_threshold, lfc_threshold)
     if not validation.valid:
         raise DARSchemaError("; ".join(validation.errors))
@@ -415,7 +516,7 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
     if coordinate_system not in {"0-based", "1-based"}:
         return ValidationResult(False, errors=("coordinate_system must be '0-based' or '1-based'.",))
     result = df.copy()
-    for column in ("start", "end", "log2FoldChange", "padj", "pvalue", "baseMean", "stat"):
+    for column in ("log2FoldChange", "padj", "pvalue", "baseMean", "stat"):
         if column not in result:
             continue
         original = result[column]
@@ -425,10 +526,12 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
         result[column] = converted
     if result["chrom"].isna().any() or result["chrom"].astype(str).str.strip().eq("").any():
         errors.append("chrom must be non-empty and non-missing.")
-    if result[["start", "end", "log2FoldChange"]].isna().any().any():
-        errors.append("Coordinates and log2FoldChange must be numeric and non-missing.")
-    if not np.isfinite(result[["start", "end"]].dropna().to_numpy()).all():
-        errors.append("Coordinates must be finite.")
+    try:
+        coordinates = parse_peak_coordinates(result[["chrom", "start", "end"]], coordinate_system)
+        result["start"] = coordinates["start"].to_numpy()
+        result["end"] = coordinates["end"].to_numpy()
+    except CoordinateSystemError as exc:
+        errors.append(str(exc))
     finite_lfc = np.isfinite(result["log2FoldChange"].fillna(np.inf))
     if not finite_lfc.all():
         errors.append("log2FoldChange must be finite.")
@@ -441,9 +544,6 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
         errors.append("baseMean must be finite, non-negative, or NA.")
     if "stat" in result and not np.isfinite(result["stat"].dropna()).all():
         errors.append("stat must be finite or NA.")
-    for column in ("start", "end"):
-        if result[column].notna().any() and not np.equal(result[column].dropna(), np.floor(result[column].dropna())).all():
-            errors.append(f"{column} must contain integers.")
     transforms = []
     if coordinate_system == "1-based" and not errors:
         result["start"] -= 1
@@ -512,15 +612,22 @@ def load_gene_annotation(build: str) -> pd.DataFrame:
         manifest = json.loads((REFERENCE_DIR / "manifest.json").read_text(encoding="utf-8"))
         record = manifest["files"][selected]
         path = REFERENCE_DIR / record["file"]
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        reference_bytes = path.read_bytes()
+        digest = hashlib.sha256(reference_bytes).hexdigest()
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise ReferenceAnnotationError(f"Cannot load reference metadata for {selected}.") from error
     if digest != record["sha256"]:
         raise ReferenceAnnotationError(f"Reference checksum mismatch for {selected}.")
-    table = pd.read_csv(path, sep="\t", compression="gzip")
+    reference_text = gzip.decompress(reference_bytes)
+    table = pd.read_csv(io.BytesIO(reference_text), sep="\t")
     expected = {"chrom", "tss", "strand", "gene_id", "gene_symbol", "gene_type"}
     if not expected.issubset(table.columns) or table.empty or table["gene_id"].duplicated().any():
         raise ReferenceAnnotationError(f"Invalid reference table for {selected}.")
+    tokens = pd.read_csv(io.BytesIO(reference_text), sep="\t", dtype=str)
+    try:
+        table["tss"] = [_coordinate_integer(value, "tss") for value in tokens["tss"].to_numpy()]
+    except CoordinateSystemError as error:
+        raise ReferenceAnnotationError(str(error)) from error
     table["reference_build"] = record["build"]
     table["reference_release"] = record["release"]
     table.attrs["reference"] = record
@@ -561,7 +668,7 @@ def read_peak_gene_mapping(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
     inputs are matched to the already-standardized DAR peak IDs and therefore
     do not accept an independent coordinate-system declaration.
     """
-    raw = _read_frame(file_obj, sep)
+    raw, raw_tokens = _read_frame_pair(file_obj, sep)
     normalized = {str(column).strip().lower(): column for column in raw.columns}
     gene_column = next((normalized[name] for name in ("gene", "gene_id", "gene_symbol")
                         if name in normalized), None)
@@ -577,6 +684,7 @@ def read_peak_gene_mapping(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
                 "User mappings with chrom, start, and end require coordinate_system '0-based' or '1-based'."
             )
         coordinates = raw.loc[:, coordinate_columns].copy()
+        coordinates[coordinate_columns[1:]] = raw_tokens[coordinate_columns[1:]]
         coordinates.columns = ["chrom", "start", "end"]
         parsed = parse_peak_coordinates(coordinates, coordinate_system)
         transforms: list[dict[str, Any]] = []
@@ -635,9 +743,9 @@ def read_peak_gene_mapping(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
 def map_peaks_to_promoters(peaks: pd.DataFrame, genes: pd.DataFrame, upstream: int,
                            downstream: int) -> pd.DataFrame:
     """Return every strand-aware promoter overlap as a separate edge."""
-    if upstream < 0 or downstream < 0:
-        raise ValueError("Promoter windows must be non-negative.")
-    _validate_mapping_inputs(peaks, genes)
+    upstream = _window_size(upstream, "upstream")
+    downstream = _window_size(downstream, "downstream")
+    peaks, genes = _validate_mapping_inputs(peaks, genes)
     rows = []
     for chrom, chromosome_peaks in peaks.groupby("chrom", sort=False):
         chromosome_genes = genes.loc[genes["chrom"] == chrom].copy()
@@ -646,15 +754,15 @@ def map_peaks_to_promoters(peaks: pd.DataFrame, genes: pd.DataFrame, upstream: i
         strands = {}
         for strand in ("+", "-"):
             strand_genes = chromosome_genes.loc[chromosome_genes["strand"] == strand].sort_values("tss")
-            strands[strand] = (strand_genes["tss"].to_numpy(), list(strand_genes.itertuples(index=False)))
+            strands[strand] = ([int(value) for value in strand_genes["tss"]], list(strand_genes.itertuples(index=False)))
         for peak in chromosome_peaks.itertuples(index=False):
             for strand, (tss_values, gene_records) in strands.items():
                 if strand == "+":
-                    low, high = peak.start - downstream, peak.end + upstream
+                    low, high = int(peak.start) - downstream, int(peak.end) + upstream
                 else:
-                    low, high = peak.start - upstream, peak.end + downstream
-                left = np.searchsorted(tss_values, low, side="left")
-                right = np.searchsorted(tss_values, high, side="left")
+                    low, high = int(peak.start) - upstream, int(peak.end) + downstream
+                left = bisect_left(tss_values, low)
+                right = bisect_left(tss_values, high)
                 for gene in gene_records[left:right]:
                     rows.append(_edge(peak, gene, "promoter", 0 if peak.start <= gene.tss < peak.end
                                       else min(abs(peak.start - gene.tss), abs(peak.end - 1 - gene.tss))))
@@ -663,26 +771,25 @@ def map_peaks_to_promoters(peaks: pd.DataFrame, genes: pd.DataFrame, upstream: i
 
 def map_peaks_to_nearest_tss(peaks: pd.DataFrame, genes: pd.DataFrame, max_distance: int) -> pd.DataFrame:
     """Map peaks to all equally nearest TSS genes within an explicit distance."""
-    if max_distance < 0:
-        raise ValueError("max_distance must be non-negative.")
-    _validate_mapping_inputs(peaks, genes)
+    max_distance = _window_size(max_distance, "max_distance")
+    peaks, genes = _validate_mapping_inputs(peaks, genes)
     rows = []
     for chrom, chromosome_peaks in peaks.groupby("chrom", sort=False):
         chromosome_genes = genes.loc[genes["chrom"] == chrom].sort_values("tss")
         if chromosome_genes.empty:
             continue
-        tss = chromosome_genes["tss"].to_numpy()
+        tss = [int(value) for value in chromosome_genes["tss"]]
         records = list(chromosome_genes.itertuples(index=False))
         for peak in chromosome_peaks.itertuples(index=False):
-            left = int(np.searchsorted(tss, peak.start, side="left"))
-            right = int(np.searchsorted(tss, peak.end, side="left"))
+            left = bisect_left(tss, int(peak.start))
+            right = bisect_left(tss, int(peak.end))
             candidates = list(range(left, right))
             if not candidates:
                 if left:
-                    left_start = int(np.searchsorted(tss, tss[left - 1], side="left"))
+                    left_start = bisect_left(tss, tss[left - 1])
                     candidates.extend(range(left_start, left))
                 if right < len(tss):
-                    right_end = int(np.searchsorted(tss, tss[right], side="right"))
+                    right_end = bisect_right(tss, tss[right])
                     candidates.extend(range(right, right_end))
             distances = {index: (0 if peak.start <= tss[index] < peak.end else
                                  min(abs(peak.start - tss[index]), abs(peak.end - 1 - tss[index])))
@@ -695,7 +802,7 @@ def map_peaks_to_nearest_tss(peaks: pd.DataFrame, genes: pd.DataFrame, max_dista
     return pd.DataFrame(rows, columns=EDGE_COLUMNS)
 
 
-def _validate_mapping_inputs(peaks: pd.DataFrame, genes: pd.DataFrame) -> None:
+def _validate_mapping_inputs(peaks: pd.DataFrame, genes: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     peak_columns = {"peak_id", "chrom", "start", "end"}
     gene_columns = {"chrom", "tss", "strand", "gene_id", "gene_symbol"}
     if not peak_columns.issubset(peaks.columns):
@@ -704,15 +811,19 @@ def _validate_mapping_inputs(peaks: pd.DataFrame, genes: pd.DataFrame) -> None:
         raise ReferenceAnnotationError("Genes require chrom, tss, strand, gene_id, and gene_symbol columns.")
     if peaks["peak_id"].duplicated().any():
         raise CoordinateSystemError("Duplicate peak_id values are not allowed for mapping.")
-    parse_peak_coordinates(peaks[["chrom", "start", "end"]])
+    parsed = parse_peak_coordinates(peaks[["chrom", "start", "end"]])
+    peaks = peaks.copy()
+    peaks[["start", "end"]] = parsed[["start", "end"]].to_numpy()
+    genes = genes.copy()
     if not genes["strand"].isin(["+", "-"]).all():
         raise ReferenceAnnotationError("Gene strands must be '+' or '-'.")
-    tss = pd.to_numeric(genes["tss"], errors="coerce")
-    if (tss.isna().any() or not np.isfinite(tss).all()
-            or not np.equal(tss, np.floor(tss)).all() or tss.lt(0).any()):
-        raise ReferenceAnnotationError("Gene TSS coordinates must be non-negative integers.")
+    try:
+        genes["tss"] = [_coordinate_integer(value, "tss") for value in genes["tss"].to_numpy()]
+    except CoordinateSystemError as exc:
+        raise ReferenceAnnotationError(str(exc)) from exc
     if genes["gene_id"].isna().any() or genes["gene_id"].astype(str).str.strip().eq("").any():
         raise ReferenceAnnotationError("gene_id must be non-empty and non-missing.")
+    return peaks, genes
 
 
 def merge_peak_gene_evidence(*edge_tables: pd.DataFrame) -> pd.DataFrame:

@@ -358,6 +358,13 @@ def reset_integration_results():
     reset_tf_integration_results()
 
 
+def reset_selected_rna_contrast():
+    """Clear results tied to a previous RNA contrast without clearing input data."""
+    st.session_state["deg_results"] = None
+    st.session_state["last_contrast"] = ""
+    reset_contrast_results()
+
+
 def reset_peak_mapping_results():
     """Clear mapping outputs and all downstream integration outputs."""
     for key in ("atac_peak_gene_edges", "atac_unmapped_peaks", "atac_qc_summary",
@@ -918,6 +925,9 @@ def run_deg(counts_df, metadata, ref_condition, test_condition, n_cpus=1):
     ].copy()
     if contrast_metadata["condition"].nunique() != 2:
         raise ValueError("Both contrast groups must be present in metadata.")
+    if len(contrast_metadata) <= 2:
+        raise ValueError("Both groups have only one sample; dispersion cannot be estimated. Add biological replicates.")
+    group_counts = contrast_metadata["condition"].value_counts()
     missing_samples = contrast_metadata.index.difference(counts_df.columns)
     if len(missing_samples):
         raise ValueError("Metadata samples missing from count matrix: " + ", ".join(map(str, missing_samples)))
@@ -944,7 +954,16 @@ def run_deg(counts_df, metadata, ref_condition, test_condition, n_cpus=1):
     res["padj"] = res["padj"].fillna(1.0)
     res["log2FoldChange"] = res["log2FoldChange"].fillna(0.0)
     res["stat"] = res["stat"].fillna(0.0)
-    return res.sort_values("padj")
+    result = res.sort_values("padj")
+    result.attrs["samples_by_condition"] = {str(group): int(group_counts[group]) for group in (ref_condition, test_condition)}
+    minimum_n = min(group_counts[ref_condition], group_counts[test_condition])
+    if minimum_n == 1:
+        result.attrs["warnings"] = ["At least one group has n=1; its within-group variability cannot be assessed. At least 3 independent biological samples per group are recommended. Sample counts reflect assigned columns, not proven independence. / 1検体の群では群内のばらつきを評価できません。各群3検体以上を推奨します。列数は生物学的独立性を保証しません。"]
+    elif minimum_n == 2:
+        result.attrs["warnings"] = ["At least one group has n=2; estimates are uncertain. At least 3 independent biological samples per group are recommended. Sample counts reflect assigned columns, not proven independence. / 2検体の群では推定が不安定になり得ます。各群3検体以上を推奨します。列数は生物学的独立性を保証しません。"]
+    else:
+        result.attrs["warnings"] = []
+    return result
 
 # ═══════════════════════════════════════════
 # 4. PLOTTING & EXPORT HELPERS
@@ -1089,6 +1108,13 @@ def collect_all_results():
         files["0.2_QC_Filtered_Counts.csv"] = st.session_state["qc_filtered_df"].to_csv()
     if st.session_state["deg_results"] is not None:
         files["1.1_DEG_Results.csv"] = st.session_state["deg_results"].to_csv()
+    batch_details = []
+    for index, (contrast, result) in enumerate(sorted(st.session_state.get("batch_deg_results", {}).items()), 1):
+        file_name = f"Batch_DEG/contrast_{index:03}.csv"
+        files[file_name] = result.to_csv()
+        batch_details.append({"contrast": str(contrast), "result_file": file_name,
+                              "samples_by_condition": result.attrs.get("samples_by_condition"),
+                              "warnings": result.attrs.get("warnings", [])})
     if st.session_state.get("tf_collectri") is not None:
         files["2.1_TF_CollecTRI.csv"] = st.session_state["tf_collectri"].to_csv()
     if st.session_state.get("tf_dorothea") is not None:
@@ -1134,6 +1160,21 @@ def collect_all_results():
             "log2fc_inverted": False,
         }
         counts["rna"] = rna_counts
+        settings["rna"]["analysis_samples_by_condition"] = st.session_state["deg_results"].attrs.get("samples_by_condition")
+        settings["rna"]["sample_size_warnings"] = st.session_state["deg_results"].attrs.get("warnings", [])
+    if batch_details:
+        if settings["rna"] is None:
+            settings["rna"] = {}
+        settings["rna"]["batch_contrasts"] = batch_details
+        if inputs["rna"] is None and "0.1_Raw_Counts.csv" in files:
+            inputs["rna"] = {
+                "source_mode": "count_matrix",
+                "count_matrix": {"file_name": "0.1_Raw_Counts.csv",
+                                 "sha256": brim_provenance.file_checksum(files["0.1_Raw_Counts.csv"].encode("utf-8")),
+                                 "representation": "BRIM exported count matrix (UTF-8 CSV), after input preparation"},
+                "source_files": st.session_state["rna_input_files"],
+                "is_sample_data": st.session_state.get("is_sample_data", False),
+            }
     atac_results = st.session_state.get("atac_results")
     if atac_results is not None:
         report = st.session_state.get("atac_validation_report") or {}
@@ -1159,6 +1200,7 @@ def collect_all_results():
             "prefilter": atac_results.attrs.get("prefilter"),
             "size_factors": atac_results.attrs.get("size_factors"),
             "samples_by_condition": atac_results.attrs.get("samples_by_condition"),
+            "sample_size_warnings": atac_results.attrs.get("warnings", []),
             "contrast": st.session_state.get("atac_contrast"),
             "species": st.session_state.get("atac_species") if annotation_reference is not None else None,
             "genome_build": st.session_state.get("atac_genome_build") if annotation_reference is not None else None,
@@ -1860,6 +1902,15 @@ def _render_atac_count_matrix_controls(uploaded_file, separator, lang):
 
 
 def _render_atac_dar_run_controls(counts, metadata, reference, test, lang):
+    _selected_counts = metadata.loc[metadata["condition"].isin([reference, test]), "condition"].value_counts()
+    _group_counts = {group: int(_selected_counts.get(group, 0)) for group in (reference, test)}
+    _unavailable = reference == test or len(_group_counts) != 2 or min(_group_counts.values()) < 1 or sum(_group_counts.values()) <= 2
+    if _unavailable:
+        st.error(ui("Select two nonempty groups; 1 vs 1 cannot estimate dispersion. Add biological replicates.", lang,
+                    "異なる2群を選んでください。1対1ではばらつきを推定できません。生物学的反復を追加してください。"))
+    elif min(_group_counts.values()) < 3:
+        st.warning(ui("At least one group has fewer than 3 samples. With n=1, within-group variability cannot be assessed; results are highly uncertain. Counts are assigned columns, not proof of independence. At least 3 per group are recommended.", lang,
+                      "3検体未満の群があります。1検体の群では群内のばらつきを評価できず、結果は不確実です。表示数は列数であり独立性を保証しません。各群3検体以上を推奨します。"))
     normalization_labels = {
         None: ui("Select normalization…", lang, "正規化法を選択…"),
         "deseq2_median_of_ratios": "DESeq2 median-of-ratios",
@@ -1890,7 +1941,8 @@ def _render_atac_dar_run_controls(counts, metadata, reference, test, lang):
         factors = {sample: st.number_input(f"{sample} size factor", min_value=0.000001, value=1.0,
                                             key=f"atac_size_factor_{sample}", on_change=reset_atac_results)
                    for sample in metadata.index}
-    if st.button(ui("Run DAR", lang, "DARを実行"), key="atac_run_dar"):
+    if st.button(ui("Run DAR", lang, "DARを実行"), key="atac_run_dar", disabled=_unavailable):
+        reset_atac_results()
         if normalization is None:
             st.error(ui("Select a normalization method before running DAR.", lang, "DAR実行前に正規化法を選択してください。"))
             return
@@ -1899,6 +1951,7 @@ def _render_atac_dar_run_controls(counts, metadata, reference, test, lang):
                 counts, metadata, reference, test, normalization, n_cpus=1,
                 padj_threshold=padj_threshold, lfc_threshold=lfc_threshold,
                 prefilter_enabled=prefilter, prefilter_total_count=threshold, size_factors=factors,
+                allow_single_replicate=True,
             )
             st.session_state["atac_results"] = result
             st.session_state["atac_validated_df"] = result
@@ -1916,8 +1969,8 @@ def _render_atac_dar_run_controls(counts, metadata, reference, test, lang):
             }
             reset_peak_mapping_results()
             st.success(ui("DAR completed.", lang, "DARが完了しました。"))
-        except (brim_atac.ATACError, ValueError) as error:
-            st.error(str(error))
+        except Exception as error:
+            st.error(ui(f"DAR failed: {error}", lang, f"DARに失敗しました: {error}"))
 
 
 def _render_atac_dar_table_controls(uploaded_file, separator, lang):
@@ -3646,8 +3699,8 @@ with tab_deg:
 
 - **log2FoldChange**: Test群 / Reference群の発現比（log2スケール）
 - **padj**: Benjamini-Hochberg法による多重検定補正済みp値
-- 各グループに最低2サンプル必要です（3サンプル以上を推奨）
-- Cook's distance によるアウトライアー除去を自動実施
+- 各群3サンプル以上を推奨します。1対1では分散を推定できません。
+- Cook's distanceによる外れ値の判定や置換は、検体数などの条件に依存します。
 - DEG解析では、選択した2群のサンプルだけを用いて分散を推定し、他のStudyや条件はモデルへ含めません。
 """)
                 else:
@@ -3656,8 +3709,8 @@ with tab_deg:
 
 - **log2FoldChange**: expression ratio of Test / Reference group (log2 scale)
 - **padj**: p-value corrected for multiple testing using the Benjamini-Hochberg method
-- At least 2 samples per group are required (3 or more recommended)
-- Outlier removal via Cook's distance is applied automatically
+- At least 3 samples per group are recommended. Dispersion cannot be estimated for 1 vs 1.
+- Cook's distance outlier filtering or replacement depends on the number of samples and other conditions.
 - DEG analysis estimates dispersion using only the two selected groups; other studies and conditions are excluded from the model.
 """, lang))
 # ── 解析制御ロジック ──────────────────────────────────────────
@@ -3698,14 +3751,14 @@ with tab_deg:
                     key="deg_study_sel"
                 )
                 _conds_in_study = _study_cond_map[_study_sel]
-                ref = st.selectbox(t("ref_group", lang), _conds_in_study, key="deg_ref_multi")
-                test = st.selectbox(t("test_group", lang), [c for c in _conds_in_study if c != ref], key="deg_test_multi")
+                ref = st.selectbox(t("ref_group", lang), _conds_in_study, key="deg_ref_multi", on_change=reset_selected_rna_contrast)
+                test = st.selectbox(t("test_group", lang), [c for c in _conds_in_study if c != ref], key="deg_test_multi", on_change=reset_selected_rna_contrast)
 
                 if len(_conds_in_study) < 2:
                     st.warning("⚠️ " + (ui('This study has only one group. Please select another study.', lang, 'このStudyには群が1つしかありません。別のStudyを選んでください。')))
             else:
-                ref = st.selectbox(t("ref_group", lang), conds)
-                test = st.selectbox(t("test_group", lang), [c for c in conds if c != ref])
+                ref = st.selectbox(t("ref_group", lang), conds, on_change=reset_selected_rna_contrast)
+                test = st.selectbox(t("test_group", lang), [c for c in conds if c != ref], on_change=reset_selected_rna_contrast)
             
             max_cores = multiprocessing.cpu_count()
             if max_cores <= 1:
@@ -3720,28 +3773,29 @@ with tab_deg:
             st.session_state["n_cores"] = n_cores
             
             # サンプル数警告バッジ
-            if _min_samples_per_group < 2:
-                _err_msg = ""
-                for _g, _n in _group_sample_counts.items():
-                    if _n < 2: _err_msg += ui("Group '{value_0}' has only {value_1} samples. ", lang, '「{value_0}」群は{value_1}サンプルしかありません。', value_0=_g, value_1=_n)
-                st.error("⛔ " + (ui('At least 2 samples per group are required. Currently, {value_0}Please check your group assignments in the Upload tab.', lang, '各群に最低2サンプル必要です。現在、{value_0}Uploadタブでサンプルの群割り当てを確認してください。', value_0=_err_msg)))
-            elif _min_samples_per_group == 2:
-                st.warning("⚠️ " + (ui("Only 2 samples per group. 3+ recommended (Cook's distance correction will be skipped).", lang, "各群2サンプルです。3サンプル以上を推奨します（Cook's distance補正がスキップされます）。")))
+            _selected_sample_counts = {group: int(_group_sample_counts.get(group, 0)) for group in (ref, test)}
+            _selected_min = min(_selected_sample_counts.values())
+            _deg_unavailable = _selected_min < 1 or sum(_selected_sample_counts.values()) <= 2
+            if _deg_unavailable:
+                st.error(ui("Both groups need samples, and 1 vs 1 cannot estimate dispersion. Add biological replicates.", lang,
+                            "各群にサンプルが必要です。1対1ではばらつきを推定できません。生物学的反復を追加してください。"))
+            elif _selected_min < 3:
+                st.warning(ui("At least one group has fewer than 3 samples. With n=1, within-group variability cannot be assessed; results are highly uncertain. Counts are assigned columns, not proof of independent biological samples. At least 3 per group are recommended.", lang,
+                              "3サンプル未満の群があります。1検体の群では群内のばらつきを評価できず、結果の不確実性が大きくなります。表示数は割り当て列数であり、生物学的独立性を保証しません。各群3検体以上を推奨します。"))
             # Multi Studyモードで異なるStudy間の比較警告
             if _upload_mode_ctrl == "multi" and _meta_ctrl is not None and "batch" in _meta_ctrl.columns:
                 _ref_batch  = _meta_ctrl.loc[_meta_ctrl["condition"] == ref,  "batch"].unique().tolist() if ref  in _meta_ctrl["condition"].values else []
                 _test_batch = _meta_ctrl.loc[_meta_ctrl["condition"] == test, "batch"].unique().tolist() if test in _meta_ctrl["condition"].values else []
                 if _ref_batch and _test_batch and set(_ref_batch) != set(_test_batch):
                     st.error("⛔ " + (ui('Cross-study comparison is not recommended ({value_0} vs {value_1}). Please compare groups within the same study.', lang, '異なるStudy間の直接比較は推奨されません（{value_0} vs {value_1}）。同一Study内の群を選択してください。', value_0=_ref_batch[0], value_1=_test_batch[0])))
-            _analyze_disabled = _min_samples_per_group < 2
+            _analyze_disabled = _deg_unavailable
             if st.button(ui("Analyze", lang), type="primary", disabled=_analyze_disabled):
+                reset_selected_rna_contrast()
                 meta = st.session_state["metadata"]
                 counts_per_group = meta[meta["condition"].isin([ref, test])]["condition"].value_counts()
-                if counts_per_group.min() < 2:
-                    _err_msg = ""
-                    for _g, _n in counts_per_group.items():
-                        if _n < 2: _err_msg += ui("Group '{value_0}' has only {value_1} samples. ", lang, '「{value_0}」群は{value_1}サンプルしかありません。', value_0=_g, value_1=_n)
-                    st.error("⛔ " + (ui('At least 2 samples per group are required. Currently, {value_0}Please check your group assignments in the Upload tab.', lang, '各群に最低2サンプル必要です。現在、{value_0}Uploadタブでサンプルの群割り当てを確認してください。', value_0=_err_msg)))
+                if len(counts_per_group) != 2 or counts_per_group.sum() <= 2:
+                    st.error(ui("Both groups need samples, and 1 vs 1 cannot estimate dispersion.", lang,
+                                "各群にサンプルが必要です。1対1ではばらつきを推定できません。"))
                 else:
                     try:
                         with st.status(ui("🎩 Running DEG analysis...", lang), expanded=True) as status:
@@ -3756,11 +3810,15 @@ with tab_deg:
                         st.success("✅ " + (ui("Analysis complete! Check results in the 'Visualization' or 'Network' tab.", lang, '解析完了！『Visualization』または『Network』タブで結果を確認してください。')))
                         st.rerun()
                     except Exception as e:
-                        st.error("⛔ " + (ui('An error occurred during analysis. Common causes: (1) less than 2 samples per group, (2) negative counts, (3) special characters in sample names. Details: {value_0}', lang, '解析中にエラーが発生しました。よくある原因: (1)各群が2サンプル未満 (2)カウント値に負の数が含まれる (3)サンプル名に記号が含まれる。詳細: {value_0}', value_0=e)))
+                        st.session_state["deg_results"] = None
+                        st.session_state["rna_contrast"] = None
+                        st.error("⛔ " + (ui('Analysis failed; check the sample counts and input data. Details: {value_0}', lang, '解析に失敗しました。検体数や入力データを確認してください。詳細: {value_0}', value_0=e)))
         with dr:
             if st.session_state["deg_results"] is not None:
                 res = st.session_state["deg_results"]
                 st.success(ui("Contrast: {contrast}", lang, contrast=st.session_state['last_contrast']))
+                for warning in res.attrs.get("warnings", []):
+                    st.warning(warning)
                 up = ((res["padj"] < padj_t) & (res["log2FoldChange"] > lfc_t)).sum()
                 dn = ((res["padj"] < padj_t) & (res["log2FoldChange"] < -lfc_t)).sum()
                 st.metric(ui("Up", lang), up); st.metric(ui("Down", lang), dn)
@@ -3793,8 +3851,16 @@ with tab_deg:
             (r, t)
             for i, r in enumerate(_conds_batch)
             for t in _conds_batch[i+1:]
-            if _group_sample_counts.get(r, 0) >= 2 and _group_sample_counts.get(t, 0) >= 2
+            if _group_sample_counts.get(r, 0) >= 1 and _group_sample_counts.get(t, 0) >= 1
+            and _group_sample_counts.get(r, 0) + _group_sample_counts.get(t, 0) > 2
         ]
+        if any(_group_sample_counts.get(r, 0) == 1 and _group_sample_counts.get(t, 0) == 1
+               for i, r in enumerate(_conds_batch) for t in _conds_batch[i+1:]):
+            st.info(ui("1 vs 1 comparisons are excluded because dispersion cannot be estimated.", lang,
+                       "1対1の比較は、ばらつきを推定できないため一括実行から除外します。"))
+        if any(min(_group_sample_counts.get(r, 0), _group_sample_counts.get(t, 0)) < 3 for r, t in _all_pairs):
+            st.warning(ui("Comparisons with fewer than 3 samples per group are uncertain; with n=1 within-group variability cannot be assessed. Counts are assigned columns, not proof of independent samples.", lang,
+                          "3検体未満の群を含む比較は不確実です。1検体の群では群内のばらつきを評価できません。表示数は列数であり、独立性を保証しません。"))
         # Multi Studyモードの場合、同一Study内のペアのみに絞り込む
         if _upload_mode_ctrl == "multi" and _meta_ctrl is not None and "batch" in _meta_ctrl.columns:
             def _same_study(r, t):
@@ -3856,12 +3922,25 @@ with tab_deg:
                 else:
                     st.markdown(ui("**Download Batch Results**", lang))
                 for _contrast_name, _res_dl in st.session_state["batch_deg_results"].items():
+                    for _warning in _res_dl.attrs.get("warnings", []):
+                        st.warning(f"{_contrast_name}: {_warning}")
                     st.download_button(
                         f"📥 {_contrast_name}.csv",
                         _res_dl.to_csv(),
                         f"{_contrast_name}.csv",
+                        help=ui("CSV does not include sample information; use the ZIP to keep it with the results.", lang,
+                                "CSVには検体数や警告が含まれません。結果と一緒に保存するにはZIPを使ってください。"),
                         key=f"dl_batch_{_contrast_name}"
                     )
+                    _batch_bundle = io.BytesIO()
+                    with zipfile.ZipFile(_batch_bundle, "w", zipfile.ZIP_DEFLATED) as _batch_zip:
+                        _batch_zip.writestr("results.csv", _res_dl.to_csv())
+                        _batch_zip.writestr("sample_information.json", json.dumps(
+                            {"contrast": _contrast_name, "samples_by_condition": _res_dl.attrs.get("samples_by_condition"),
+                             "warnings": _res_dl.attrs.get("warnings", [])}, ensure_ascii=False, indent=2))
+                    st.download_button(f"📦 {_contrast_name} results and sample information",
+                                       _batch_bundle.getvalue(), f"{_contrast_name}_results.zip",
+                                       mime="application/zip", key=f"dl_batch_info_{_contrast_name}")
                 
                 # UpSet Plot for batch DEG comparison
                 if len(st.session_state["batch_deg_results"]) >= 2:
@@ -6307,7 +6386,8 @@ with tab_meta:
 
 # TAB 6: EXPORT
 with tab_export:
-    if st.session_state["deg_results"] is not None or st.session_state.get("atac_results") is not None:
+    if (st.session_state["deg_results"] is not None or st.session_state.get("atac_results") is not None
+            or st.session_state.get("batch_deg_results")):
         st.subheader(ui("📦 Package Export", lang))
         export_files = collect_all_results()
         buf = io.BytesIO()

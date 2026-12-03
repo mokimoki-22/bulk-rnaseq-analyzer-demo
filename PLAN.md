@@ -1,8 +1,8 @@
 # PLAN.md — BRIM v2.0 実装計画
 
 - 対応設計書: `docs/BRIM_RNA_ATAC_Integration_Design_v2.md`（版2.0, 2026-09-04）
-- 現在Phase: **Phase 7 P7.6公開資料調査完了、P7.7の個別許可待ち**
-- 最終更新: 2026-11-28
+- 現在Phase: **Phase 7 実データ検証の事前確認**
+- 最終更新: 2026-12-02
 
 ## Current development status
 
@@ -13,7 +13,7 @@
   `git status --short --branch`を確認し、未コミット変更がなければ`git pull --ff-only origin main`を実行する。
   `git log -1 --oneline`が`60f7702`以降であることを確認してから作業する。環境未作成の場合だけ
   `.venv`を作り`python -m pip install -r requirements.txt`を実行し、READMEの方法でアプリを起動する。
-- **直近の作業:** commit `60f7702`で、同梱RNAサンプルの重複gene symbolがDEGで発生させる
+- **履歴（2026-10-02）:** commit `60f7702`で、同梱RNAサンプルの重複gene symbolがDEGで発生させる
   `cannot reindex on an axis with duplicate labels`を修正した。同名行のcountを既存規則で合算し、件数をUIとprovenanceに記録する。
   RNA 17件、ATAC 46件の関連テストが成功。Bulk RNAと同じ12サンプル・3群を持つ人工ATACデータを追加した。
 - **マルチオミクスサンプルの手動操作:** UploadタブでRNAサンプルを読み込み、12サンプルを
@@ -27,8 +27,9 @@
 - **Phase 6で残っていた作業（2026-10-02時点）:** この実サンプルの手動UI経路確認に加え、motif結果ファイルの実アップロード経路と監査役A・Bの最終監査。
   これらが完了するまでPhase 6を完了扱いにせず、Phase 7を開始しない。
 
-- **Current phase:** Phase 6完了。Phase 7 P7.6の公開資料調査完了。実データ検証・公開は未着手。
-- **Next task:** P7.7は原著Data S1補助資料1件の取得・ローカル構造確認案。対象・目的・保存先等を`docs/phase7_tcga_public_metadata_review.md`に記録し、**ユーザーの明示許可待ち**。許可前に取得しない。研究count取得、解析、本採用、fixture、公開/再配布、repository commitは含まない。
+- **Current phase:** Phase 6完了。Phase 7の実データ検証・公開は未完了。GSE157359を候補として事前確認中で、正式採用・実データ解析は未実施。以前のGSE204736は未採用。
+- **少数検体・ATAC数値安全:** 各群1・2検体を受け付け3以上を推奨し、1対1は分散推定ができないため停止する。ATAC count・座標・TSSの数値精度を検査し、危険な値は明示拒否する。Phase 7 v1の3検体基準を維持しv2に少数検体方針を記録する。関連テストと画面起動を確認した。大容量ファイルのメモリ使用量、実データへの適用、正式検証は未確認。
+- **Next task:** GSE157359のRNA/ATACの同一動物対応、QC、ID版番号と明示変換契約、座標、原著との差、利用・再配布条件を確認する。A/B監査とC判断を経てプロトコルを固定し、未解決のまま実データ解析を開始しない。一部の過去調査資料は共有されていないため、別PCでは資料と根拠を再確認する。
 - **P7.1入力契約（C判断）:** gene_symbolではgene ID単位の比較が曖昧なため、標準化済みのunique canonical gene_idのみを受理し暗黙変換しない。full edgeの`multiple`はpromoter+nearestの整合する証拠のみ許容する。具体的な拒否条件と追加テストはPhase 7計画§3に記録。
 - **P7.1 RNA欠落（C判断）:** RNA結果にないmapped geneはnot-testedと区別して`not_in_rna_results`に保持し、Jaccardから除外。共有ID 0件は停止、80%未満は警告。詳細・テストはPhase 7計画§3。
 - **P7.1完了（2026-11-28）:** 比較専用純粋関数とsynthetic testを実装。full edgeを入力DAR/referenceから再構築して内容を照合し、未検定・RNA不在・unmappedを区別する。ローカルPython 3.12の関連77件と全体308件が成功。実装commit `f6087b0`のGitHub Actions run `46191886709`はUbuntu/Windows × Python 3.11/3.12の4環境すべて成功。A・B最終GO、CがP7.1完了とP7.2着手を判断。実データ・CLI・外部通信には未着手。
@@ -36,7 +37,7 @@
 - **P7.3完了:** 未記入templateと検証専用offline validatorを実装。実装commit `8850d07`でPython 3.12関連157件成功（分散推定の警告3件）、GitHub Actions run `46222558379`の4環境成功、A・B最終GO。CはP7.3完了とP7.4の限定作業を判断。実データ取得・外部通信・公開は行っていない。
 - **P7.4完了:** protocol再検証と宣言hashの形式・対応を検査するoffline validatorを実装。commit `31596e3`でPython 3.12関連197件成功（分散推定の警告3件）、GitHub Actions run `46282245107`の4環境成功、A・B最終GO、Cが完了を判断。実ファイルの存在・内容hashや実データ検証は未確認。
 - **P7.5完了:** 公開資料による候補比較を`docs/phase7_public_candidate_review.md`に記録、A・B最終監査GO。CはTCGAを公開資料の詳細調査対象として暫定優先しP7.6を決定。本採用や取得の許可ではなく、同一biosample・2群各3組・権利等は未確認。GSE74912原著のhg19版は現行build条件に不適合。GEO一部ページは検索保存表示に依存し、直接再確認が必要。
-- **P7.6完了:** 公開論文・GDC資料・公開チュートリアルの詳細調査を`docs/phase7_tcga_public_metadata_review.md`に記録し、A・B再監査GO、C完了判断。食道がん2群を暫定優先するが1:1・独立性・raw count・anchor・利用条件は未確定。次の補助資料1件の取得・確認にはユーザーの明示許可が必要。
+- **P7.6完了:** 公開論文・GDC資料・公開チュートリアルの詳細調査を`docs/phase7_tcga_public_metadata_review.md`に記録し、A・B再監査GO、C完了判断。食道がん2群を暫定優先するが1:1・独立性・raw count・anchor・利用条件は未確定。当時の次の補助資料1件にはユーザーの明示許可が必要だった。その後に許可を得てローカル確認した。
 - **Status:** Phase 4完了（2026-09-20）。commit `d2674ec`のGitHub Actions（run `35507389636`、
   Ubuntu/Windows × Python 3.11/3.12の4環境）は成功。監査役A・Bの指摘（ORA背景遺伝子の
   定義・件数の表示、`mixed_accessibility`の方向非依存ラベル、README/CHANGELOG/PLANの整合、
@@ -522,7 +523,7 @@ BRIM sample RNAとsample ATACから一連の解析・出力が完了する。
 
 ## Phase 7: 検証と公開
 
-**状態:** P7.6公開資料詳細調査完了。P7.7補助資料1件の取得・確認はユーザー許可待ち。実データ検証・公開は未着手。
+**状態:** 現在はGSE157359の事前確認中。P7.7の許可待ちは過去の状態であり、補助資料は許可を得てローカル確認済み。実データ検証・公開は未完了。現時点の判断と次の作業は冒頭のCurrent development statusを参照。
 **設計書参照:** §17.3, §21
 
 **前提（Phase 0.5再監査からの残存事項）**

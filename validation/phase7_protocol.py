@@ -36,6 +36,32 @@ class ValidatedPhase7Protocol:
     def as_dict(self):
         return json.loads(self.canonical_json)
 
+    @property
+    def replicate_warnings(self):
+        """Return warnings derived from the validated protocol, never caller input."""
+        data = self.as_dict()
+        if data['schema_version'] != 2:
+            return []
+        pairs = data['sample_pairs']
+        by_id = {p['pair_id']: p['group'] for p in pairs}
+        selected = data['fixture_selection']['sample_pair_ids']
+        groups = sorted((data['analysis']['primary_contrast']['reference'],
+                         data['analysis']['primary_contrast']['test']))
+        warnings = []
+        for scope in ('case', 'fixture'):
+            values = [p['group'] for p in pairs] if scope == 'case' else [by_id[x] for x in selected]
+            for group in groups:
+                count = values.count(group)
+                if count < 3:
+                    message = ('1 sample cannot establish within-group variability; '
+                               'differential testing may be impossible. At least 3 are recommended.'
+                               if count == 1 else
+                               '2 samples provide limited information on variability; '
+                               'at least 3 are recommended.')
+                    warnings.append({'code': 'low_replicate_count', 'scope': scope,
+                                     'group': group, 'count': count, 'message': message})
+        return warnings
+
 
 _ID = re.compile(r'^[A-Za-z][A-Za-z0-9_.-]{0,63}$')
 _DATA_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')
@@ -126,11 +152,28 @@ def validate_phase7_protocol(protocol: Mapping[str, object]) -> ValidatedPhase7P
         if value not in expected:
             issue(code, path)
 
-    root = obj(protocol, {'schema_version', 'case_id', 'study', 'rights', 'inputs', 'genome',
+    keys = {'schema_version', 'case_id', 'study', 'rights', 'inputs', 'genome',
                           'gene_id_contract', 'coordinate_contract', 'analysis', 'sample_pairs',
-                          'fixture_selection', 'anchors', 'expected_outputs'}, '')
-    if type(root.get('schema_version')) is not int or root.get('schema_version') != 1:
+                          'fixture_selection', 'anchors', 'expected_outputs'}
+    v2 = isinstance(protocol, Mapping) and type(protocol.get('schema_version')) is int and protocol.get('schema_version') == 2
+    if v2:
+        keys.add('replicate_policy')
+    root = obj(protocol, keys, '')
+    if type(root.get('schema_version')) is not int or root.get('schema_version') not in (1, 2):
         issue('invalid_value', '/schema_version')
+    min_replicates = 3
+    if v2:
+        if 'replicate_policy' not in root:
+            issue('invalid_value', '/schema_version')
+        policy = obj(root.get('replicate_policy'), {'allow_low_replicates', 'uncertainty_acknowledged', 'reason'}, '/replicate_policy')
+        for key in ('allow_low_replicates', 'uncertainty_acknowledged'):
+            if type(policy.get(key)) is not bool:
+                issue('invalid_type', '/replicate_policy/' + key)
+        literal(policy.get('reason'), ('user_chosen_small_sample',), '/replicate_policy/reason')
+        if policy.get('allow_low_replicates') is True and policy.get('uncertainty_acknowledged') is not True:
+            issue('uncertainty_not_acknowledged', '/replicate_policy/uncertainty_acknowledged')
+        if policy.get('allow_low_replicates') is True and policy.get('uncertainty_acknowledged') is True:
+            min_replicates = 1
     string(root.get('case_id'), '/case_id', _ID)
     study = obj(root.get('study'), {'paper_identifiers', 'accession', 'dataset_version', 'source_url'}, '/study')
     papers = obj(study.get('paper_identifiers'), {'doi', 'pmid'}, '/study/paper_identifiers')
@@ -264,7 +307,7 @@ def validate_phase7_protocol(protocol: Mapping[str, object]) -> ValidatedPhase7P
         if len(ids) != len(set(ids)):
             issue('duplicate_value', '/sample_pairs')
     for group in (contrasts['primary'].get('reference'), contrasts['primary'].get('test')):
-        if list(pair_groups.values()).count(group) < 3:
+        if list(pair_groups.values()).count(group) < min_replicates:
             issue('insufficient_group_replicates', '/sample_pairs')
     selection = obj(root.get('fixture_selection'), {'selection_rule', 'selection_uses_results', 'sample_pair_ids',
                     'rna_gene_ids', 'atac_peak_ids'}, '/fixture_selection')
@@ -280,7 +323,7 @@ def validate_phase7_protocol(protocol: Mapping[str, object]) -> ValidatedPhase7P
     if any(v not in pair_groups for v in selections['sample_pair_ids']):
         issue('invalid_selection', '/fixture_selection/sample_pair_ids')
     for group in (contrasts['primary'].get('reference'), contrasts['primary'].get('test')):
-        if sum(pair_groups.get(v) == group for v in selections['sample_pair_ids']) < 3:
+        if sum(pair_groups.get(v) == group for v in selections['sample_pair_ids']) < min_replicates:
             issue('insufficient_group_replicates', '/fixture_selection/sample_pair_ids')
     anchors = array(root.get('anchors'), '/anchors')
     anchor_ids, kinds = [], []
