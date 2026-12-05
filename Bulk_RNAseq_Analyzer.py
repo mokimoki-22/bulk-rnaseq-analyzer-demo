@@ -315,6 +315,27 @@ def reset_data_results():
     reset_integration_results()
 
 
+def p7_reset_rna_input():
+    """Candidate-only: do not reuse RNA input across identifier modes."""
+    previous_log = list(st.session_state.get("analysis_log") or [])
+    st.session_state["p7_previous_analysis_log"] = (
+        list(st.session_state.get("p7_previous_analysis_log") or []) + previous_log
+    )
+    reset_data_results()
+    for key in ("counts_df", "qc_filtered_df", "metadata", "last_validation_df", "rna_contrast", "gene_lengths"):
+        st.session_state[key] = None
+    st.session_state["sp"] = {}
+    for key in ("conditions", "rna_input_files", "rna_id_mapping", "external_service_events", "multi_study_names"):
+        st.session_state[key] = []
+    st.session_state["is_sample_data"] = False
+    st.session_state["sample_duplicate_gene_rows_merged"] = 0
+    st.session_state["p7_candidate_counts_df"] = None
+    st.session_state["p7_candidate_upload_hash"] = None
+    for key in list(st.session_state):
+        if key == "n_extra_vars" or key.startswith(("gs_", "gn_", "extra_var_")):
+            del st.session_state[key]
+
+
 def invalidate_tf_level2_results():
     """Clear the Level 2 TF results, and with them the Level 3 motif state (it needs Level 2), leaving Level 1 ORA alone.
 
@@ -352,8 +373,10 @@ def reset_motif_results():
 
 def reset_integration_results():
     """Clear every future level-1 integration output without deleting ATAC input."""
+    if st.session_state.get("p7_partial_result") is not None:
+        st.session_state["p7_partial_invalidated"] = True
     for key in ("integration_edge_results", "integration_gene_results", "integration_settings",
-                "integration_summary", "integration_provenance"):
+                "integration_summary", "integration_provenance", "p7_partial_result"):
         st.session_state[key] = None
     reset_tf_integration_results()
 
@@ -368,9 +391,44 @@ def reset_selected_rna_contrast():
 def reset_peak_mapping_results():
     """Clear mapping outputs and all downstream integration outputs."""
     for key in ("atac_peak_gene_edges", "atac_unmapped_peaks", "atac_qc_summary",
-                "atac_applied_user_mapping", "atac_reference_metadata"):
+                "atac_applied_user_mapping", "atac_reference_metadata", "p7_reference_bytes", "p7_reference_hash",
+                "p7_reference_id_map"):
         st.session_state[key] = None
     reset_integration_results()
+
+
+def p7_reset_reference():
+    reset_peak_mapping_results()
+    st.session_state["p7_reference_bytes"] = None
+    st.session_state["p7_reference_hash"] = None
+    report = st.session_state.get("atac_validation_report")
+    if isinstance(report, dict):
+        report = dict(report)
+        report.pop("user_mapping", None)
+        st.session_state["atac_validation_report"] = report
+
+
+def p7_switch_id_mode():
+    """Keep DAR but invalidate mapping when changing identifier mode."""
+    p7_reset_rna_input()
+    p7_reset_reference()
+
+
+def p7_reference_current():
+    """Invalidate experimental mapping if its saved reference bytes diverge."""
+    if not st.session_state.get("p7_id_mode", False) or st.session_state.get("atac_peak_gene_edges") is None:
+        return True
+    import hashlib
+    reference = st.session_state.get("p7_reference_bytes")
+    mapping = st.session_state.get("p7_reference_id_map")
+    meta = st.session_state.get("atac_reference_metadata") or {}
+    valid = (isinstance(meta, dict) and type(reference) is bytes and type(mapping) is bytes
+             and hashlib.sha256(reference).hexdigest() == st.session_state.get("p7_reference_hash")
+             and st.session_state.get("p7_reference_hash") == meta.get("derived_sha256")
+             and hashlib.sha256(mapping).hexdigest() == meta.get("id_map_sha256"))
+    if not valid:
+        p7_reset_reference()
+    return valid
 
 
 def reset_atac_results():
@@ -1093,6 +1151,12 @@ def plot_gsea_dot_plotly(df, title, template='plotly_white', font="sans-serif", 
 def collect_all_results():
     """Collect existing result files plus one shared provenance document."""
     files = {}
+    if p7_reference_current() and st.session_state.get("p7_id_mode", False) and st.session_state.get("atac_peak_gene_edges") is not None:
+        files["ATAC/reference_id_map.csv"] = st.session_state["p7_reference_id_map"]
+    partial = p7_current_partial()
+    if partial is not None:
+        files["Partial_Comparison/gene_comparison.csv"] = partial["csv"]
+        files["Partial_Comparison/provenance.json"] = partial["provenance_json"]
     inputs = {"rna": None, "atac": None}
     settings = {
         "app_version": APP_VERSION,
@@ -1719,6 +1783,8 @@ def _render_atac_results(lang):
     results = st.session_state.get("atac_results")
     if results is None:
         return
+    if not p7_reference_current():
+        st.warning(ui("Reference changed; annotate peaks again.", lang, "参照が変わったため、peakの対応付けを再実行してください。"))
     st.divider()
     st.subheader(ui("ATAC-seq results", lang, "ATAC-seq結果"))
     _render_atac_validation_summary(results, lang)
@@ -1811,12 +1877,41 @@ def _render_atac_annotation_controls(lang):
             st.session_state["atac_user_mapping_provenance"] = (
                 _atac_input_record(user_mapping, "peak_gene_mapping") if user_mapping is not None else None
             )
+        id_reference = None
+        if st.session_state.get("p7_id_mode", False):
+            st.info(ui("Select the mouse mm10/M25 reference; matching IDs do not prove equal gene positions between releases.", lang,
+                       "マウスmm10/M25の参照を選択してください。IDが一致しても参照版間の遺伝子位置が同一とは限りません。"))
+            st.caption(ui("Select the bundled file: references/genome_annotations/mm10_genes.tsv.gz", lang,
+                          "アプリのフォルダ内の references/genome_annotations/mm10_genes.tsv.gz を選んでください。"))
+            id_reference = st.file_uploader(ui("Mouse M25 reference gzip", lang, "マウスM25参照ファイル（gzip）"), type=["gz"], key="p7_ref_upload",
+                                            on_change=p7_reset_reference)
         if st.button(ui("Annotate peaks", lang, "peakをアノテーション"), key="atac_annotate"):
             try:
+                if st.session_state.get("p7_id_mode", False):
+                    p7_reset_reference()
                 standardized, transform = brim_atac.standardize_chromosomes(results, build)
                 standardized.attrs = results.attrs.copy()
                 standardized.attrs["transforms"] = list(results.attrs.get("transforms", ())) + [asdict(transform)]
-                genes = brim_atac.load_gene_annotation(build)
+                if st.session_state.get("p7_id_mode", False):
+                    import phase7_id_reference as p7_id_reference
+                    if build != "mm10" or species != "Mouse" or id_reference is None or user_mapping is not None:
+                        raise ValueError(ui("Select the mouse M25 reference and omit user mapping for this experiment.", lang,
+                                            "マウスM25参照を選び、任意mappingを外してください。"))
+                    prepared = p7_id_reference.prepare_mm10_snapshot(id_reference.getvalue())
+                    genes = p7_id_reference.verified_gene_frame(prepared["eight_csv"], prepared["eight_sha256"])
+                    genes.attrs["reference"] = {"build": "mm10", "release": "M25",
+                                                "source_build": prepared["source_build"],
+                                                "analysis_build": prepared["analysis_build"],
+                                                "build_alias": "GRCm38 -> mm10 (no coordinate conversion)",
+                                                "source_gzip_sha256": prepared["source_sha256"],
+                                                "derived_six_sha256": prepared["six_sha256"],
+                                                "id_map_sha256": prepared["id_map_sha256"],
+                                                "derived_sha256": prepared["eight_sha256"],
+                                                "transform": "explicit_ensembl_version_removal",
+                                                "changed_rows": prepared["changed_rows"],
+                                                "release_notice": "Matching identifiers do not prove equal gene positions or TSS across releases."}
+                else:
+                    genes = brim_atac.load_gene_annotation(build)
                 user_edges = (
                     brim_atac.read_peak_gene_mapping(
                         user_mapping, user_mapping_separator, standardized,
@@ -1826,8 +1921,12 @@ def _render_atac_annotation_controls(lang):
                 promoter_edges = brim_atac.map_peaks_to_promoters(standardized, genes, upstream, downstream)
                 nearest_edges = brim_atac.map_peaks_to_nearest_tss(standardized, genes, maximum_distance)
                 edges = brim_atac.merge_peak_gene_evidence(user_edges, promoter_edges, nearest_edges)
+                if st.session_state.get("p7_id_mode", False) and edges.empty:
+                    raise ValueError(ui("No peak–gene mappings found. Check reference build, chromosome names, and mapping distance.", lang,
+                                        "対応するpeakと遺伝子がありません。参照の版、染色体名、距離設定を確認してください。"))
                 mapped = set() if edges.empty else set(edges["peak_id"])
-                st.session_state["atac_results"] = standardized
+                if not st.session_state.get("p7_id_mode", False):
+                    st.session_state["atac_results"] = standardized
                 st.session_state["atac_peak_gene_edges"] = edges
                 st.session_state["atac_unmapped_peaks"] = standardized.loc[~standardized["peak_id"].isin(mapped)].copy()
                 settings = {"species": species, "genome_build": build, "upstream": upstream,
@@ -1835,6 +1934,10 @@ def _render_atac_annotation_controls(lang):
                 st.session_state["atac_mapping_settings"] = settings
                 st.session_state["atac_qc_summary"] = brim_atac.summarize_atac_qc(standardized, edges, settings)
                 st.session_state["atac_reference_metadata"] = dict(genes.attrs["reference"])
+                if st.session_state.get("p7_id_mode", False):
+                    st.session_state["p7_reference_bytes"] = prepared["eight_csv"]
+                    st.session_state["p7_reference_hash"] = prepared["eight_sha256"]
+                    st.session_state["p7_reference_id_map"] = prepared["id_map_csv"]
                 if user_edges is not None:
                     mapping_provenance = dict(st.session_state["atac_user_mapping_provenance"])
                     mapping_provenance.update({
@@ -1849,9 +1952,17 @@ def _render_atac_annotation_controls(lang):
                     st.session_state["atac_validation_report"] = report
                 else:
                     st.session_state["atac_applied_user_mapping"] = None
+                if st.session_state.get("p7_id_mode", False):
+                    st.session_state["atac_results"] = standardized
                 st.success(ui("Peak annotation completed.", lang, "peakアノテーションが完了しました。"))
-            except brim_atac.ATACError as error:
-                st.error(str(error))
+            except Exception as error:
+                if st.session_state.get("p7_id_mode", False):
+                    p7_reset_reference()
+                    st.error(ui(f"Peak annotation failed: {error}", lang, f"peakの対応付けに失敗しました: {error}"))
+                elif isinstance(error, brim_atac.ATACError):
+                    st.error(str(error))
+                else:
+                    raise
 
 
 def _render_atac_count_matrix_controls(uploaded_file, separator, lang):
@@ -2084,6 +2195,60 @@ def _integration_thresholds():
         "atac_padj": float(atac.get("padj", 0.05)),
         "atac_lfc": float(atac.get("log2FoldChange", 1.0)),
     }
+
+
+def p7_comparison_context():
+    """Collect the current explicit inputs for the experimental partial comparison."""
+    import hashlib
+    import pickle
+    from p7_partial_adapter import capture_binding
+    mapping = st.session_state.get("atac_mapping_settings") or {}
+    reference = st.session_state.get("atac_reference_metadata") or {}
+    rna_contrast = st.session_state.get("rna_contrast") or {}
+    atac_contrast = st.session_state.get("atac_contrast") or {}
+    rna = brim_multiomics.standardize_rna_results(st.session_state["deg_results"], "gene_id")
+    peaks, edges = st.session_state["atac_results"], st.session_state["atac_peak_gene_edges"]
+    data = st.session_state.get("p7_reference_bytes")
+    digest = st.session_state.get("p7_reference_hash")
+    id_map = st.session_state.get("p7_reference_id_map")
+    if (type(id_map) is not bytes or
+            hashlib.sha256(id_map).hexdigest() != reference.get("id_map_sha256")):
+        raise ValueError("Reference ID mapping record is missing or changed")
+    lineage_inputs = (st.session_state.get("counts_df"), st.session_state.get("qc_filtered_df"),
+                      st.session_state.get("metadata"), st.session_state.get("rna_input_files"),
+                      st.session_state.get("rna_id_mapping"), st.session_state.get("p7_candidate_upload_hash"),
+                      st.session_state.get("atac_counts_df"), st.session_state.get("atac_metadata"),
+                      st.session_state.get("atac_input_df"), st.session_state.get("atac_input_provenance"),
+                      st.session_state.get("atac_validation_report"))
+    lineage_digest = hashlib.sha256(pickle.dumps(lineage_inputs, protocol=5)).hexdigest()
+    settings = {"genome_build": mapping.get("genome_build"), "reference_release": reference.get("release"),
+                "max_distance": mapping.get("max_distance"), "promoter_upstream": mapping.get("upstream"),
+                "promoter_downstream": mapping.get("downstream"), "thresholds": _integration_thresholds(),
+                "ui_reference_sha256": reference.get("derived_sha256"),
+                "prepared_reference_sha256": digest, "reference_metadata": dict(reference),
+                "input_lineage_binding": lineage_digest}
+    rc = (rna_contrast.get("reference"), rna_contrast.get("test"))
+    ac = (atac_contrast.get("reference"), atac_contrast.get("test"))
+    binding = capture_binding(data, rna, peaks, edges, settings, rc, ac)
+    return data, digest, reference, rna, peaks, edges, settings, rc, ac, binding
+
+
+def p7_current_partial():
+    """Return a partial result only while its current inputs still match."""
+    result = st.session_state.get("p7_partial_result")
+    if result is None:
+        return None
+    try:
+        if not st.session_state.get("p7_id_mode", False):
+            raise ValueError("Identifier mode changed")
+        context = p7_comparison_context()
+        if context[-1] != result["binding"]:
+            raise ValueError("Partial-comparison inputs changed")
+    except Exception:
+        st.session_state["p7_partial_result"] = None
+        st.session_state["p7_partial_invalidated"] = True
+        return None
+    return result
 
 
 def _integration_metadata(rna, gene_id_type):
@@ -2648,6 +2813,8 @@ def _render_tf_levels_ui(genes, edges, lang):
 
 def _render_integration_ui(lang):
     """Render the Phase 4 Level 1, Phase 5 Level 2 and Phase 6 Level 3 integration controls and results."""
+    if st.session_state.get("p7_id_mode", False) and (not p7_reference_current() or st.session_state.get("atac_peak_gene_edges") is None):
+        return
     st.header(ui("RNA–ATAC integration (Level 1)", lang, "RNA–ATAC統合解析（レベル1）"))
     st.caption(ui(
         "Compare expression and accessibility evidence. This view does not establish causation.", lang,
@@ -2659,13 +2826,17 @@ def _render_integration_ui(lang):
         "レベル1: RNA–ATAC比較 → レベル2: TF候補（レベル1の後）→ "
         "レベル3（motif）: レベル2の後に、外部ツールの結果を取り込みます。",
     ))
-    gene_id_type = st.radio(
-        ui("RNA identifier used for matching", lang, "照合に使うRNA識別子"),
-        ["gene_symbol", "gene_id"], horizontal=True, key="integration_rna_gene_id_type",
-        format_func=lambda value: ui("Gene symbol", lang, "遺伝子シンボル")
-        if value == "gene_symbol" else ui("Gene ID", lang, "遺伝子ID"),
-        on_change=reset_integration_results,
-    )
+    if st.session_state.get("p7_id_mode", False):
+        gene_id_type = "gene_id"
+        st.info(ui("RNA matching uses the retained Ensembl gene IDs.", lang, "RNAは保持したEnsembl遺伝子IDで照合します。"))
+    else:
+        gene_id_type = st.radio(
+            ui("RNA identifier used for matching", lang, "照合に使うRNA識別子"),
+            ["gene_symbol", "gene_id"], horizontal=True, key="integration_rna_gene_id_type",
+            format_func=lambda value: ui("Gene symbol", lang, "遺伝子シンボル")
+            if value == "gene_symbol" else ui("Gene ID", lang, "遺伝子ID"),
+            on_change=reset_integration_results,
+        )
     try:
         rna = brim_multiomics.standardize_rna_results(st.session_state["deg_results"], gene_id_type)
         metadata = _integration_metadata(rna, gene_id_type)
@@ -2683,6 +2854,59 @@ def _render_integration_ui(lang):
     for warning in compatibility.warnings:
         st.warning(ui(warning, lang, "統合は共有IDのみに基づきます。低い対応率はID種別、species、annotation release、または入力の不一致を示す可能性があります。結果を生物学的な欠如と解釈しないでください。"))
     thresholds = _integration_thresholds()
+    if st.session_state.get("p7_id_mode", False):
+        st.caption(ui("Experimental partial mapping comparison; not a formal validation result.", lang,
+                      "対応付け方法の部分比較です。正式な実データ検証の結果ではありません。"))
+        if st.button(ui("Compare peak-to-gene mappings (preview)", lang, "対応付け方法を部分比較"), key="p7_compare_preview"):
+            st.session_state["p7_partial_result"] = None
+            st.session_state["p7_partial_invalidated"] = False
+            try:
+                from p7_partial_adapter import compare_partial
+                data, digest, reference_meta, partial_rna, peaks, full_edges, partial_settings, rc, ac, binding = p7_comparison_context()
+                comparison = compare_partial(data, digest, reference_meta.get("derived_sha256"),
+                                             partial_rna, peaks, full_edges, partial_settings, rc, ac)
+                if p7_comparison_context()[-1] != binding:
+                    raise ValueError("Inputs changed while comparing")
+                provenance = {"result_type": "partial_comparison_not_formal_validation",
+                              "reference": reference_meta, "rna_contrast": rc, "atac_contrast": ac,
+                              "settings": partial_settings, "rna_id_transforms": partial_rna.attrs.get("transforms", []),
+                              "rna_sources": st.session_state.get("rna_input_files"),
+                              "atac_source": st.session_state.get("atac_input_provenance"),
+                              "rna_warnings": list(st.session_state["deg_results"].attrs.get("warnings", [])),
+                              "atac_warnings": list(st.session_state["atac_results"].attrs.get("warnings", [])),
+                              "rna_samples_by_condition": st.session_state["deg_results"].attrs.get("samples_by_condition"),
+                              "atac_samples_by_condition": st.session_state["atac_results"].attrs.get("samples_by_condition"),
+                              "rna_sample_conditions": [
+                                  {"sample": str(sample), "condition": str(row["condition"])}
+                                  for sample, row in st.session_state["metadata"].iterrows()
+                              ],
+                              "atac_sample_conditions": (
+                                  [{"sample": str(sample), "condition": str(row["condition"])}
+                                   for sample, row in st.session_state["atac_metadata"].iterrows()]
+                                  if isinstance(st.session_state.get("atac_metadata"), pd.DataFrame)
+                                  else None
+                              ),
+                              "summary": comparison["summary"]}
+                st.session_state["p7_partial_result"] = {
+                    "binding": binding, "table": comparison["gene_comparison"],
+                    "csv": comparison["gene_comparison"].to_csv(index=False),
+                    "provenance_json": json.dumps(provenance, ensure_ascii=False, indent=2, allow_nan=False),
+                }
+            except (ValueError, TypeError, KeyError) as error:
+                st.error(ui(f"Partial comparison unavailable: {error}", lang, f"部分比較を実行できません: {error}"))
+        partial = p7_current_partial()
+        if partial is None and st.session_state.get("p7_partial_invalidated", False):
+            st.warning(ui("Inputs or settings changed; run the partial comparison again.", lang,
+                          "入力や設定が変わったか確認できないため、部分比較を再実行してください。"))
+        if partial is not None:
+            st.dataframe(partial["table"], use_container_width=True)
+            partial_zip = io.BytesIO()
+            with zipfile.ZipFile(partial_zip, "w") as partial_archive:
+                partial_archive.writestr("gene_comparison.csv", partial["csv"])
+                partial_archive.writestr("provenance.json", partial["provenance_json"])
+            st.download_button(ui("Download partial comparison and conditions (ZIP)", lang,
+                                  "部分比較の結果と条件をダウンロード（ZIP）"), partial_zip.getvalue(),
+                               "partial_comparison.zip", "application/zip", key="p7_download_partial")
     st.caption(ui(
         "Thresholds — RNA: padj ≤ {rp:.3g}, |log2FC| ≥ {rl:.3g}; ATAC: padj ≤ {ap:.3g}, |log2FC| ≥ {al:.3g}.".format(
             rp=thresholds["rna_padj"], rl=thresholds["rna_lfc"], ap=thresholds["atac_padj"], al=thresholds["atac_lfc"]
@@ -2724,6 +2948,11 @@ def _render_integration_ui(lang):
                 },
                 **settings, "quadrant": summary["quadrant"], "ora_history": [],
             }
+            if st.session_state.get("p7_id_mode", False):
+                st.session_state["integration_provenance"]["rna_id_transforms"] = list(rna.attrs.get("transforms", []))
+                st.session_state["integration_provenance"]["reference_release_notice"] = (
+                    "Matching identifiers do not prove equal gene positions or TSS across releases."
+                )
             log_analysis("Level 1 RNA–ATAC integration", "Classified preserved peak–gene edges and gene summaries.")
             st.success(ui("Level 1 integration completed.", lang, "レベル1統合が完了しました。"))
         except brim_multiomics.IntegrationError as error:
@@ -2770,6 +2999,10 @@ def _render_integration_ui(lang):
         st.warning(ui("Each peak–gene edge is retained; one gene can therefore appear more than once.", lang,
                       "peak–gene edgeは保持されるため、同じgeneが複数回表示されることがあります。"))
     st.dataframe(source.loc[source["integration_class"].isin(selected_classes)], use_container_width=True)
+    if st.session_state.get("p7_id_mode", False):
+        st.info(ui("Symbol-based enrichment and TF/motif integration are unavailable for this ID input.", lang,
+                   "このID入力では遺伝子シンボルを使う濃縮解析とTF・motif解析は利用できません。"))
+        return
     st.subheader(ui("Class-specific local ORA", lang, "class別ローカルORA"))
     available_classes = sorted(set(genes["integration_class"]).intersection(brim_integration_enrichment.ORA_CLASSES))
     if not available_classes:
@@ -2882,6 +3115,7 @@ with tab_upload:
 """, unsafe_allow_html=True)
             if st.button(ui("→ Start with Multiple Studies", lang),
                          key="mode_multi", use_container_width=True,
+                         disabled=st.session_state.get("p7_id_mode", False),
                          type="primary" if _multi_active else "secondary"):
                 st.session_state["upload_mode"] = "multi"
                 st.rerun()
@@ -3017,7 +3251,7 @@ with tab_upload:
         ul, ur = st.columns([1, 1], gap="large")
         with ul:
             btn_text = ui('🧪 Try with Sample Data', lang, '🧪 サンプルデータで試す')
-            if st.button(btn_text, width="stretch"):
+            if st.button(btn_text, width="stretch", disabled=st.session_state.get("p7_id_mode", False)):
                 with st.status(ui("🎩 Loading...", lang)) as status:
                     cdf, meta = generate_sample_data()
                     duplicate_rows_merged = int(cdf.index.duplicated().sum())
@@ -3042,7 +3276,56 @@ with tab_upload:
 
             st.divider()
             uploaded_counts = st.file_uploader(t("count_matrix", lang), type=["csv", "tsv", "txt"])
-            if uploaded_counts:
+            if uploaded_counts and st.session_state.get("p7_id_mode", False):
+                import hashlib
+                from p7_rna_ids import validate_mouse_gene_ids
+                from p7_id_counts import parse_id_counts
+                separator = "\t" if uploaded_counts.name.lower().endswith((".tsv", ".txt")) else ","
+                candidate_snapshot = uploaded_counts.getvalue()
+                candidate_hash = (hashlib.sha256(candidate_snapshot).hexdigest(), separator, uploaded_counts.name)
+                if candidate_hash != st.session_state.get("p7_candidate_upload_hash"):
+                    p7_reset_rna_input()
+                    st.session_state["p7_candidate_upload_hash"] = candidate_hash
+                st.info(ui("Experimental mouse ID input (up to 50 MiB, 100,000 genes and 5 million counts).", lang,
+                           "試験中のマウスID入力です（最大50 MiB、10万遺伝子、500万カウント値）。"))
+                st.caption(ui("Use UTF-8 CSV/TSV: first column mouse Ensembl gene IDs, remaining columns sample counts. IDs must be unique after removing version numbers; counts must be nonnegative integers.", lang,
+                              "UTF-8のCSVまたはTSVを使い、1列目にマウスのEnsembl遺伝子ID、以降に各検体のカウントを入れてください。版番号を除いたIDの重複は使えません。カウントは0以上の整数が必要です。"))
+                if st.button(ui("Validate RNA IDs", lang, "RNAの遺伝子IDを確認して読み込む"), key="p7_validate_rna"):
+                    p7_reset_rna_input()
+                    st.session_state["p7_candidate_upload_hash"] = candidate_hash
+                    try:
+                        parsed = parse_id_counts(candidate_snapshot, "mouse", separator)
+                        candidate_raw = pd.DataFrame(parsed["counts"], index=parsed["gene_ids"], columns=parsed["samples"])
+                        validate_mouse_gene_ids(candidate_raw.index)
+                        candidate_counts = prepare_count_matrix(candidate_raw)
+                    except (ValueError, TypeError, pd.errors.ParserError) as error:
+                        reason = str(error)
+                        japanese_reasons = {
+                            "bytes required within experimental size limit": "ファイルが50 MiBを超えています。",
+                            "row count or width invalid": "遺伝子行数の上限超過、または列数が不一致です。",
+                            "count cell limit exceeded": "カウント値の数が500万を超えています。",
+                            "unsupported or duplicate gene ID": "遺伝子IDの形式が不正か、版番号を除いたIDが重複しています。",
+                            "count must be nonnegative integer within experiment limit": "カウントは0以上の整数で、指定上限以下にしてください。",
+                            "gene total exceeds experiment limit": "遺伝子ごとの合計が上限を超えています。",
+                            "sample total exceeds experiment limit": "検体ごとの合計が上限を超えています。",
+                            "zero library": "合計カウントが0の検体があります。",
+                            "invalid input encoding or CSV": "文字コードまたはCSV/TSV形式を確認してください。",
+                        }
+                        explanation = japanese_reasons.get(reason, reason)
+                        st.error(ui(f"RNA input could not be read: {reason}", lang, f"RNA入力を読み込めません: {explanation}"))
+                    else:
+                        st.session_state["p7_candidate_counts_df"] = candidate_counts
+                        st.session_state["counts_df"] = candidate_counts.copy()
+                        st.session_state["qc_filtered_df"] = candidate_counts.copy()
+                        st.session_state["sp"] = SPECIES_MAP["Mouse (mmu)"]
+                        st.session_state["rna_input_files"] = [{"file_name": uploaded_counts.name,
+                                                                 "sha256": candidate_hash[0]}]
+                        st.session_state["rna_id_mapping"] = [{"method": "retain_ensembl_gene_ids",
+                                                               "transform": "none", "species": "mouse"}]
+                        st.session_state["last_validation_df"] = candidate_counts.copy()
+                        st.success(ui("RNA gene IDs retained without online conversion.", lang,
+                                      "オンライン変換をせず、RNAの遺伝子IDを保持して読み込みました。"))
+            elif uploaded_counts:
                 sp_sel = st.selectbox(t("species", lang), list(SPECIES_MAP.keys()))
                 _selected_species = SPECIES_MAP[sp_sel]
                 id_mode_sel = st.radio(t("gene_id_mode", lang), [t("gene_symbol_opt", lang), t("gene_ids_opt", lang)])
@@ -3092,6 +3375,9 @@ with tab_upload:
                             st.session_state["last_validation_df"] = counts_df
                             status.update(label="✅ Ready!", state="complete", expanded=False)
                             st.rerun()
+            elif st.session_state.get("p7_id_mode", False):
+                if st.session_state.get("p7_candidate_upload_hash") is not None:
+                    p7_reset_rna_input()
 
         with ur:
             if st.session_state.get("last_validation_df") is not None:
@@ -3372,7 +3658,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
     # ════════════════════════════════════════════════════════════════════
     #  MULTI STUDY MODE
     # ════════════════════════════════════════════════════════════════════
-    elif _mode == "multi":
+    elif _mode == "multi" and not st.session_state.get("p7_id_mode", False):
 
         # ── Multi Study サンプルデータボタン ────────────────────────────
         _ms_btn_text = ui('🧪 Try Sample Data (Atopic / Psoriasis / AEW)', lang, '🧪 サンプルデータで試す（Atopic / Psoriasis / AEW）')
@@ -3655,6 +3941,11 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
 
 # TAB 2: DEG
 with tab_multiomics:
+    st.checkbox(ui("Keep Ensembl gene IDs for multi-omics (experimental)", lang,
+                   "統合解析用にEnsembl遺伝子IDを保持する（試験中）"),
+                key="p7_id_mode", on_change=p7_switch_id_mode,
+                help=ui("Changing this setting clears RNA input and dependent results.", lang,
+                        "切り替えるとRNA入力と関連する解析結果は消去されます。"))
     _integration_ready = (
         st.session_state.get("deg_results") is not None
         and st.session_state.get("atac_results") is not None
@@ -4006,7 +4297,8 @@ with tab_deg:
                 st.info(ui("Batch analysis requires 3 or more conditions.", lang))
 
         # Multi-group set comparison
-        if st.session_state.get("conditions") and len(st.session_state["conditions"]) >= 3:
+        if (not st.session_state.get("p7_id_mode", False)
+                and st.session_state.get("conditions") and len(st.session_state["conditions"]) >= 3):
             st.divider()
             st.subheader(t("venn_title", lang))
             others = [c for c in st.session_state["conditions"] if c != ref]
@@ -5294,7 +5586,10 @@ Displays normalized expression of the top N significant DEGs across all samples 
 # TAB 4: NETWORK
 with tab_network:
     _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
-    if st.session_state["deg_results"] is None:
+    if st.session_state.get("p7_id_mode", False):
+        st.info(ui("Gene-symbol enrichment, networks and TF/deconvolution are unavailable for ID input.", lang,
+                   "ID入力では遺伝子シンボルを使う濃縮・ネットワーク・TF・細胞組成解析は利用できません。"))
+    elif st.session_state["deg_results"] is None:
         if _is_jp:
             st.info("💡 **解析結果がありません**\n\nまずは **DEG** タブで差次発現解析（Analyze）を実行してください。")
         else:
@@ -6451,6 +6746,11 @@ with tab_info:
 
     st.divider()
     st.info(t("notebook_desc", lang))
+    if st.session_state.get("p7_previous_analysis_log"):
+        with st.expander("Previous analysis history (separate from current results)"):
+            for entry in st.session_state["p7_previous_analysis_log"]:
+                st.write(f"{entry['time']} — {entry['action']}")
+                st.write(entry["details"])
     if not st.session_state["analysis_log"]:
         st.write(ui('No analysis history yet. Please run an analysis.', lang, '履歴がありません。解析を実行してください。')) # BUG FIX: バグ⑧
     else:
