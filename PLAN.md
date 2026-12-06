@@ -10,7 +10,10 @@
 実装前に`AGENTS.md`、この節、関連する`ARCHITECTURE.md`と設計書を確認すること。
 
 - **2026-12-05 最新の現在地:** 以降にある旧Next taskや「未接続」はその時点の履歴。この記載が優先。Phase 7のID保持・M25参照の明示変換・partial比較は製品コードへ実装し、ローカルの指定テストとA/Bローカル限定GO、C判断を完了。新経路はmouse/single studyの明示選択のみで、参照・入力・条件・少数検体の警告を記録する。一般の0件mappingと通常RNAの極大countは未修正。
-- **Next task:** （2026-12-05） この変更に対応するGitHub Actionsの結果を確認し、A/B監査とC判断を経て次の作業を決める。CI、Streamlit 1.39、実データ統合・独立統計精度・試料対応/QC・座標起源・権利は未確認。正式caseやPhase 7完了とはしない。
+- **OPEN QUESTION（2026-12-05、Streamlit 1.39）:** 別フォルダにStreamlit 1.39とその依存を用意し、Single Study選択時に `st.button(..., width="stretch")` が未対応でTypeErrorとなることを確認。変更前commit `28690ce` のアプリcopyでも同条件で同じエラーを再現したため、今回のID変更に固有とは判断しない。依存は現行環境と異なる別セットであり全環境の証明ではない。要求version `>=1.39` と実挙動が不一致。今回のSingle Study・ID保持代表経路の幅指定と入れ子表示を修正し、1.39隔離環境で人工入力からDEG結果の画面表示まで確認。色設定の内側の折りたたみは廃止。Multi Study等には未修正のwidth指定が残り、全画面互換性は未確認。依存下限変更やテストskipは行っていない。
+- **Next task（2026-12-05）:** Single StudyのStreamlit 1.39局所修正に対応するGitHub Actions 4環境の結果を確認し、A/B監査とC判断を経て次の作業を決める。全画面互換性や実データ検証の完了は主張しない。
+- **Streamlit 1.39局所修正（C判断、2026-12-05）:** Single Study・ID保持代表経路の幅指定と色設定の入れ子を修正。1.39隔離環境で人工ID入力→DEG結果1件と標準サンプル1件、現行1.67環境で新テストとID画面suite計9件および標準サンプル1件が成功。health 200。A/Bローカル限定GO、新CI未確認。ほかの画面のwidth指定や全画面互換性・実データ精度は未確認。
+- **CI・監査:** commit `bc76534` のGitHub Actions run `47578863671` はWindows/Ubuntu × Python 3.11/3.12の4環境で成功。A/BはID接続変更とCIに限定してGO。Phase 7完了・実データ採用・次Phase移行のGOではない。
 - **検証:** 関連テスト307件成功（PyDESeq2警告13件）、画面suite 27件成功（警告1件）、追加変数の消去を加えた後の新画面8件成功（警告1件）、ローカルStreamlit health OK。人工参照と画像生成は該当画面試験でmock。監査A/Bはローカル範囲限定GO、全suiteの独立再実行ではない。
 
 - **次PCでの再開手順（2026-10-02時点の履歴）:** 当時の共有commitは`60f7702`。別PCの既存cloneで

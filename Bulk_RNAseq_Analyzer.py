@@ -3251,7 +3251,7 @@ with tab_upload:
         ul, ur = st.columns([1, 1], gap="large")
         with ul:
             btn_text = ui('🧪 Try with Sample Data', lang, '🧪 サンプルデータで試す')
-            if st.button(btn_text, width="stretch", disabled=st.session_state.get("p7_id_mode", False)):
+            if st.button(btn_text, use_container_width=True, disabled=st.session_state.get("p7_id_mode", False)):
                 with st.status(ui("🎩 Loading...", lang)) as status:
                     cdf, meta = generate_sample_data()
                     duplicate_rows_merged = int(cdf.index.duplicated().sum())
@@ -3394,7 +3394,7 @@ with tab_upload:
                     c1.metric(t("genes", lang), f"{df.shape[0]:,}")
                     c2.metric(t("samples", lang), f"{df.shape[1]:,}")
                     c3.metric(t("qc_zeros", lang), f"{(df == 0).sum().sum() / df.size:.1%}")
-                st.dataframe(df.head(10), width="stretch")
+                st.dataframe(df.head(10), use_container_width=True)
                 ng = st.number_input(t("n_groups", lang), 2, 6, 2)
                 gnames = [
                     st.text_input(ui("Group {number}", lang, number=i+1), f"G{i+1}", key=f"gn_{i}").strip()
@@ -3526,7 +3526,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                                 st.session_state["ia_coef_names"] = []
                                 st.session_state["ia_lasso_genes"] = []
                             st.session_state["metadata"] = _meta_updated
-                            st.dataframe(st.session_state["metadata"], width="stretch")
+                            st.dataframe(st.session_state["metadata"], use_container_width=True)
                             st.success(
                                 ui('✅ {value_0} additional variable(s) configured.', lang, '✅ {value_0}個の追加変数が設定されました。', value_0=len(_extra_var_names))
                             )
@@ -3600,13 +3600,13 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     if log_scale:
                         fig_lib.update_layout(yaxis_type="log")
                     fig_lib.update_layout(font=dict(family=sel_font, size=fig_font_sz))
-                    st.plotly_chart(fig_lib, width="stretch")
+                    st.plotly_chart(fig_lib, use_container_width=True)
                     det_genes = (qc_df > 0).sum(axis=0).reset_index()
                     det_genes.columns = ["Sample", "Detected Genes"]
                     fig_det = px.bar(det_genes, x="Sample", y="Detected Genes", title="Detected Genes per Sample",
                                      template=plotly_template, color="Sample")
                     fig_det.update_layout(font=dict(family=sel_font, size=fig_font_sz))
-                    st.plotly_chart(fig_det, width="stretch")
+                    st.plotly_chart(fig_det, use_container_width=True)
 
                 with qct2:
                     _lib_size_qc = qc_df.sum(axis=0)
@@ -3628,7 +3628,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                         template=plotly_template
                     )
                     fig_corr.update_layout(font=dict(family=sel_font, size=fig_font_sz))
-                    st.plotly_chart(fig_corr, width="stretch")
+                    st.plotly_chart(fig_corr, use_container_width=True)
 
                     # Top HVG（高分散遺伝子）でPCAを計算（DESeq2標準仕様に準拠）
                     _n_hvg = min(500, log_qc.shape[0])
@@ -3651,7 +3651,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                             yaxis_title=f"PC2 ({exp_var[1]:.1f}%)",
                             font=dict(family=sel_font, size=fig_font_sz)
                         )
-                        st.plotly_chart(fig_pca_qc, width="stretch")
+                        st.plotly_chart(fig_pca_qc, use_container_width=True)
             else:
                 st.info(t("upload_prompt", lang))
 
@@ -4122,7 +4122,7 @@ with tab_deg:
                         "stat": st.column_config.NumberColumn("stat", format="%.3f"),
                         "baseMean": st.column_config.NumberColumn("Base Mean", format="%.1f"),
                     },
-                    width="stretch"
+                    use_container_width=True
                 )
                 
                 # Removed Volcano and MA plots from here (available in Visualization tab)
@@ -5289,7 +5289,8 @@ with tab_viz:
                 st.session_state["fig_font_sz"] = fig_font_sz
 
                 if st.session_state.get("conditions"):
-                    with st.expander(ui("Group Colors", lang), expanded=False):
+                    with st.container():
+                        st.markdown("**" + ui("Group Colors", lang) + "**")
                         _conds = st.session_state["conditions"]
                         _palette = sns.color_palette("husl", len(_conds)).as_hex()
                         _custom_colors = st.session_state.get("custom_cond_colors", {})
@@ -5297,7 +5298,8 @@ with tab_viz:
                             _custom_colors[cond] = st.color_picker(f"Color for {cond}", _custom_colors.get(cond, _palette[i]), key=f"viz_c_{cond}_{key_suffix}")
                         st.session_state["custom_cond_colors"] = _custom_colors
                 
-                with st.expander(ui("Analysis Plot Colors", lang), expanded=False):
+                with st.container():
+                    st.markdown("**" + ui("Analysis Plot Colors", lang) + "**")
                     _ecmap_opts = ["Viridis_r", "Plasma_r", "Magma_r", "Inferno_r", "Cividis_r"]
                     _hcmap_opts = ["RdBu_r", "Spectral_r", "Coolwarm", "RdYlBu_r"]
                     enr_cmap = st.selectbox(ui("Enrichment Scale", lang), _ecmap_opts, index=_ecmap_opts.index(st.session_state.get("enr_cmap", "Viridis_r")), key=f"viz_ecmap_{key_suffix}")
@@ -5360,7 +5362,7 @@ The Volcano Plot displays log2FoldChange (x-axis) and statistical significance �
             fig_v = plot_volcano_plotly(st.session_state["deg_results"], padj_t, lfc_t, up_color, down_color, template=plotly_template, font=sel_font, highlight_gene=hl, font_size=fig_font_sz)
             fig_v.update_layout(width=fig_width, height=fig_height, font=dict(family=sel_font, size=fig_font_sz))
             try:
-                event = st.plotly_chart(fig_v, width="stretch", config=plotly_config, on_select="rerun")
+                event = st.plotly_chart(fig_v, use_container_width=True, config=plotly_config, on_select="rerun")
                 sel_pts = []
                 if isinstance(event, dict):
                     sel_pts = event.get("selection", {}).get("points", [])
@@ -5377,7 +5379,7 @@ The Volcano Plot displays log2FoldChange (x-axis) and statistical significance �
                                   count=len(sel_genes), genes=", ".join(sel_genes[:10])))
                     st.session_state["custom_gene_list"] = sel_genes
             except TypeError:
-                st.plotly_chart(fig_v, width="stretch", config=plotly_config)
+                st.plotly_chart(fig_v, use_container_width=True, config=plotly_config)
             img_v = get_img_bytes(fig_v, img_format, img_dpi)
             if img_v: st.download_button(f"📥 {t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
         
@@ -5403,7 +5405,7 @@ The MA Plot shows mean expression (baseMean, x-axis, log scale) vs. log2FoldChan
             hl = st.session_state.get("search_q", "")
             fig_m = plot_ma_plotly(st.session_state["deg_results"], padj_t, lfc_t, up_color, down_color, template=plotly_template, font=sel_font, highlight_gene=hl, font_size=fig_font_sz)
             fig_m.update_layout(width=fig_width, height=fig_height, font=dict(family=sel_font, size=fig_font_sz))
-            st.plotly_chart(fig_m, width="stretch", config=plotly_config)
+            st.plotly_chart(fig_m, use_container_width=True, config=plotly_config)
             img_m = get_img_bytes(fig_m, img_format, img_dpi)
             if img_m: st.download_button(f"📥 {t('dl_plot', lang)} ({img_format.upper()})", img_m, f"ma_plot.{img_format}", key="dl_m_btn")
 
@@ -5480,7 +5482,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     width=fig_width, height=max(fig_height, top_n_h * 14)
                 )
                 fig_h.update_yaxes(tickfont_size=max(6, 130 // top_n_h))
-                st.plotly_chart(fig_h, width="stretch", config=plotly_config)
+                st.plotly_chart(fig_h, use_container_width=True, config=plotly_config)
                 img_h = get_img_bytes(fig_h, img_format, img_dpi)
                 if img_h:
                     st.download_button(ui("📥 Download heatmap ({format})", lang, format=img_format.upper()),
@@ -5576,7 +5578,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                                      width=fig_width, height=dynamic_height, showlegend=True)
                 fig_gp.for_each_annotation(lambda a: a.update(text=f"<b>{a.text.split('=')[-1]}</b>")) # 遺伝子名を太字に
                 
-                st.plotly_chart(fig_gp, width="stretch", config=plotly_config)
+                st.plotly_chart(fig_gp, use_container_width=True, config=plotly_config)
                 img_gp = get_img_bytes(fig_gp, img_format, img_dpi)
                 if img_gp:
                     file_name_gp = f"gene_plot_panel.{img_format}"
@@ -5620,7 +5622,8 @@ with tab_network:
             st.session_state["fig_font_sz"] = fig_font_sz
 
             if st.session_state.get("conditions"):
-                with st.expander(ui("Group Colors", lang), expanded=False):
+                with st.container():
+                    st.markdown("**" + ui("Group Colors", lang) + "**")
                     _conds = st.session_state["conditions"]
                     _palette = sns.color_palette("husl", len(_conds)).as_hex()
                     _custom_colors = st.session_state.get("custom_cond_colors", {})
@@ -5628,7 +5631,8 @@ with tab_network:
                         _custom_colors[cond] = st.color_picker(f"Color for {cond}", _custom_colors.get(cond, _palette[i]), key=f"net_c_{cond}")
                     st.session_state["custom_cond_colors"] = _custom_colors
             
-            with st.expander(ui("Analysis Plot Colors", lang), expanded=False):
+            with st.container():
+                st.markdown("**" + ui("Analysis Plot Colors", lang) + "**")
                 _ecmap_opts = ["Viridis_r", "Plasma_r", "Magma_r", "Inferno_r", "Cividis_r"]
                 _hcmap_opts = ["RdBu_r", "Spectral_r", "Coolwarm", "RdYlBu_r"]
                 enr_cmap = st.selectbox(ui("Enrichment Scale", lang), _ecmap_opts, index=_ecmap_opts.index(st.session_state.get("enr_cmap", "Viridis_r")), key="net_ecmap")
