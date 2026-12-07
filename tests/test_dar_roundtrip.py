@@ -148,3 +148,24 @@ def test_csv_path_rejects_lfc_flag_conflicts():
 def test_csv_path_rejects_single_lfc_flag():
     with pytest.raises(Exception):
         read('chrom,start,end,log2FoldChange,padj,lfc_is_na\nchr1,10,15,2.0,0.01,False\n')
+
+
+def test_reimported_pvalue_with_padj_na_row_is_atac_not_tested_downstream():
+    import brim_multiomics as multi
+    csv = ('chrom,start,end,log2FoldChange,padj,pvalue,padj_is_na,lfc_is_na\n'
+           'chr1,10,20,3.0,1.0,0.0001,True,False\n'
+           'chr1,30,40,3.0,0.001,0.0001,False,False\n')
+    dar = read(csv)
+    assert list(dar.accessibility_direction) == ['not_tested', 'opening']
+    thresholds = {'rna_padj': .05, 'rna_lfc': 1., 'atac_padj': .05, 'atac_lfc': 1.}
+    rna = multi.standardize_rna_results(
+        pd.DataFrame({'log2FoldChange': [2.0, 2.0], 'padj': [.01, .01],
+                      'padj_is_na': [False, False], 'lfc_is_na': [False, False]},
+                     index=['g1', 'g2']), 'gene_symbol')
+    edges = pd.DataFrame({
+        'peak_id': dar['peak_id'], 'gene_symbol': ['g1', 'g2'], 'gene_id': ['g1', 'g2'],
+        'edge_id': ['e0', 'e1'], 'mapping_method': 'promoter', 'distance_to_tss': 0,
+        'atac_log2FoldChange': dar['log2FoldChange'].to_numpy(), 'atac_padj': dar['padj'].to_numpy(),
+        'atac_padj_is_na': dar['padj_is_na'].to_numpy(), 'atac_lfc_is_na': dar['lfc_is_na'].to_numpy()})
+    out = multi.classify_integration_edges(multi.integrate_peak_gene_edges(rna, edges, thresholds), thresholds)
+    assert dict(zip(out.gene_key, out.integration_class)) == {'g1': 'atac_not_tested', 'g2': 'concordant_activation'}
