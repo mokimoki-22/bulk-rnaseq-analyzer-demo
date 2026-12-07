@@ -134,19 +134,19 @@ def test_csv_path_lfc_flag_and_one_based_roundtrip():
 @pytest.mark.parametrize('token', ['', 'NA', 'yes', '1'])
 def test_csv_path_rejects_non_boolean_flag_tokens(token):
     csv = HEADER + f'chr1,10,15,2.0,0.01,{token},False\n'
-    with pytest.raises(Exception):
+    with pytest.raises(b.DARSchemaError, match='true or false'):
         read(csv)
 
 
 def test_csv_path_rejects_lfc_flag_conflicts():
-    with pytest.raises(Exception):
+    with pytest.raises(b.DARSchemaError, match='conflicts'):
         read(HEADER + 'chr1,10,15,2.0,0.01,False,True\n')
-    with pytest.raises(Exception):
+    with pytest.raises(b.DARSchemaError, match='not finite'):
         read(HEADER + 'chr1,10,15,inf,0.01,False,False\n')
 
 
 def test_csv_path_rejects_single_lfc_flag():
-    with pytest.raises(Exception):
+    with pytest.raises(b.DARSchemaError, match='required together'):
         read('chrom,start,end,log2FoldChange,padj,lfc_is_na\nchr1,10,15,2.0,0.01,False\n')
 
 
@@ -169,3 +169,33 @@ def test_reimported_pvalue_with_padj_na_row_is_atac_not_tested_downstream():
         'atac_padj_is_na': dar['padj_is_na'].to_numpy(), 'atac_lfc_is_na': dar['lfc_is_na'].to_numpy()})
     out = multi.classify_integration_edges(multi.integrate_peak_gene_edges(rna, edges, thresholds), thresholds)
     assert dict(zip(out.gene_key, out.integration_class)) == {'g1': 'atac_not_tested', 'g2': 'concordant_activation'}
+
+
+def test_reimported_not_tested_peak_is_excluded_from_motif_sets_and_ora_gene_sets():
+    import brim_motif_import as mi
+    import brim_multiomics as multi
+    import brim_integration_enrichment as ie
+    csv = ('chrom,start,end,log2FoldChange,padj,pvalue,peak_id,padj_is_na,lfc_is_na\n'
+           'chr1,10,20,3.0,1.0,0.0001,p_na,True,False\n'
+           'chr1,30,40,3.0,0.001,0.0001,p_open,False,False\n')
+    dar = read(csv)
+    sets = mi.build_peak_sets(dar, {'atac_padj': .05, 'atac_lfc': 1.}, 'hg38', 'Human')
+    assert list(sets.opening['name']) == ['p_open']
+    assert list(sets.background['name']) == ['p_open']
+    assert sets.counts['n_not_tested_excluded'] == 1
+
+    thresholds = {'rna_padj': .05, 'rna_lfc': 1., 'atac_padj': .05, 'atac_lfc': 1.}
+    rna = multi.standardize_rna_results(
+        pd.DataFrame({'log2FoldChange': [2.0, 2.0], 'padj': [.01, .01],
+                      'padj_is_na': [False, False], 'lfc_is_na': [False, False]},
+                     index=['g1', 'g2']), 'gene_symbol')
+    edges = pd.DataFrame({
+        'peak_id': dar['peak_id'], 'gene_symbol': ['g1', 'g2'], 'gene_id': ['g1', 'g2'],
+        'edge_id': ['e0', 'e1'], 'mapping_method': 'promoter', 'distance_to_tss': 0,
+        'atac_log2FoldChange': dar['log2FoldChange'].to_numpy(), 'atac_padj': dar['padj'].to_numpy(),
+        'atac_padj_is_na': dar['padj_is_na'].to_numpy(), 'atac_lfc_is_na': dar['lfc_is_na'].to_numpy()})
+    classified = multi.classify_integration_edges(multi.integrate_peak_gene_edges(rna, edges, thresholds), thresholds)
+    summary = multi.summarize_integration_by_gene(classified, thresholds)
+    assert multi.extract_gene_set(summary, 'concordant_activation') == ['g2']
+    assert multi.extract_gene_set(summary, 'atac_not_tested') == ['g1']
+    assert ie.build_ora_background(summary) == ['g2']
