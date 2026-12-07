@@ -188,7 +188,7 @@ def _window_size(value: Any, label: str) -> Fraction:
         raise ValueError(f"{label} must be a finite non-negative number.") from None
 
 
-def _read_frame_pair(file_obj: BinaryIO | TextIO | bytes | str, sep: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _read_frame_pair(file_obj: BinaryIO | TextIO | bytes | str, sep: str, *, include_header=False):
     """Parse inferred and textual views of exactly the same input snapshot."""
     compression = "infer"
     if not isinstance(file_obj, bytes) and not hasattr(file_obj, "read"):
@@ -203,8 +203,13 @@ def _read_frame_pair(file_obj: BinaryIO | TextIO | bytes | str, sep: str) -> tup
     else:
         snapshot = Path(file_obj).read_bytes()
     source = io.StringIO(snapshot) if isinstance(snapshot, str) else io.BytesIO(snapshot)
-    return (_read_frame(source, sep, compression=compression),
+    if include_header:
+        source.seek(0)
+        header = pd.read_csv(source, sep=sep, header=None, nrows=1, dtype=str,
+                             keep_default_na=False, compression=compression).iloc[0].tolist()
+    pair = (_read_frame(source, sep, compression=compression),
             _read_frame(source, sep, dtype=str, compression=compression))
+    return (*pair, header) if include_header else pair
 
 
 def parse_peak_coordinates(index_or_columns: pd.Index | pd.Series | pd.DataFrame | Sequence[str],
@@ -317,10 +322,11 @@ def _classify_dar(result: pd.DataFrame, padj_threshold: float,
 
 
 def _standard_dar(data: pd.DataFrame, source_mode: str, padj_threshold: float,
-                  lfc_threshold: float) -> pd.DataFrame:
+                  lfc_threshold: float, *, preserve_na_flags: bool = False) -> pd.DataFrame:
     result = data.copy()
-    result["padj_is_na"] = result["padj"].isna()
-    result["lfc_is_na"] = result["log2FoldChange"].isna()
+    if not preserve_na_flags:
+        result["padj_is_na"] = result["padj"].isna()
+        result["lfc_is_na"] = result["log2FoldChange"].isna()
     result["padj"] = result["padj"].fillna(1.0)
     result["log2FoldChange"] = result["log2FoldChange"].fillna(0.0)
     if "pvalue" not in result:
@@ -485,10 +491,24 @@ def read_dar_table(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
                    coordinate_system: str,
                    column_map: Mapping[str, str] | None = None) -> pd.DataFrame:
     """Read a DAR table; ``column_map`` maps standard names to source names."""
-    raw, raw_tokens = _read_frame_pair(file_obj, sep)
+    raw, raw_tokens, header = _read_frame_pair(file_obj, sep, include_header=True)
+    flag_names = {"padj_is_na", "lfc_is_na"}
+    flag_headers = [str(name).strip().casefold() for name in header
+                    if str(name).strip().casefold() in flag_names]
+    if len(flag_headers) != len(set(flag_headers)):
+        raise DARSchemaError("Duplicate DAR NA flag columns are not allowed.")
+    for target, source in (column_map or {}).items():
+        if str(target).strip().casefold() in flag_names or str(source).strip().casefold() in flag_names:
+            raise DARSchemaError("NA flag columns cannot be remapped.")
+    flag_mapping = {name: str(name).strip().casefold() for name in raw.columns
+                    if str(name).strip().casefold() in flag_names}
+    raw = raw.rename(columns=flag_mapping)
+    raw_tokens = raw_tokens.rename(columns=flag_mapping)
     mapping = {source: target for target, source in (column_map or {}).items()}
     renamed = raw.rename(columns=mapping)
     tokens = raw_tokens.rename(columns=mapping)
+    if renamed.columns.duplicated().any():
+        raise DARSchemaError("Column mapping creates duplicate DAR columns.")
     normalized = {str(column).strip().lower(): column for column in renamed.columns}
     for target, aliases in DAR_ALIASES.items():
         if target not in renamed:
@@ -496,7 +516,7 @@ def read_dar_table(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
             if len(matches) == 1:
                 renamed = renamed.rename(columns={matches[0]: target})
                 tokens = tokens.rename(columns={matches[0]: target})
-    for column in ("start", "end"):
+    for column in ("start", "end", "padj_is_na", "lfc_is_na"):
         if column in renamed and column in tokens:
             renamed[column] = tokens[column]
     validation = validate_dar_table(renamed, coordinate_system, padj_threshold, lfc_threshold)
@@ -509,6 +529,19 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
                        padj_threshold: float, lfc_threshold: float) -> ValidationResult:
     """Validate and standardize an analyzed DAR table without dropping NA padj."""
     errors = []
+    if df.columns.duplicated().any():
+        return ValidationResult(False, errors=("Duplicate DAR columns are not allowed.",))
+    flag_names = {"padj_is_na", "lfc_is_na"}
+    normalized_flags = [str(c).strip().casefold() for c in df.columns
+                        if str(c).strip().casefold() in flag_names]
+    if len(normalized_flags) != len(set(normalized_flags)):
+        return ValidationResult(False, errors=("Duplicate DAR NA flag columns are not allowed.",))
+    df = df.rename(columns={c: str(c).strip().casefold() for c in df.columns
+                            if str(c).strip().casefold() in flag_names})
+    present_flags = flag_names.intersection(df.columns)
+    if present_flags and present_flags != flag_names:
+        return ValidationResult(False, errors=("Both DAR NA flag columns are required together.",))
+    explicit_flags = bool(present_flags)
     required = {"chrom", "start", "end", "log2FoldChange", "padj"}
     missing = required.difference(df.columns)
     if missing:
@@ -516,6 +549,18 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
     if coordinate_system not in {"0-based", "1-based"}:
         return ValidationResult(False, errors=("coordinate_system must be '0-based' or '1-based'.",))
     result = df.copy()
+    if explicit_flags:
+        for flag in ("padj_is_na", "lfc_is_na"):
+            def parse_flag(value):
+                if isinstance(value, (bool, np.bool_)):
+                    return bool(value)
+                if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
+                    return value.strip().casefold() == "true"
+                raise ValueError
+            try:
+                result[flag] = result[flag].map(parse_flag).astype(bool)
+            except ValueError:
+                return ValidationResult(False, errors=(f"{flag} must contain only true or false.",))
     for column in ("log2FoldChange", "padj", "pvalue", "baseMean", "stat"):
         if column not in result:
             continue
@@ -532,9 +577,20 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
         result["end"] = coordinates["end"].to_numpy()
     except CoordinateSystemError as exc:
         errors.append(str(exc))
-    finite_lfc = np.isfinite(result["log2FoldChange"].fillna(np.inf))
-    if not finite_lfc.all():
-        errors.append("log2FoldChange must be finite.")
+    if explicit_flags:
+        for flag, column, placeholder in (("padj_is_na", "padj", 1.0),
+                                           ("lfc_is_na", "log2FoldChange", 0.0)):
+            values = result[column]
+            is_missing = values.isna()
+            finite = np.isfinite(values.fillna(np.inf))
+            valid = ((result[flag] & (is_missing | (finite & values.eq(placeholder)))) |
+                     (~result[flag] & ~is_missing & finite))
+            if not valid.all():
+                errors.append(f"{flag} conflicts with {column} or its value is not finite.")
+    else:
+        finite_lfc = np.isfinite(result["log2FoldChange"].fillna(np.inf))
+        if not finite_lfc.all():
+            errors.append("log2FoldChange must be finite.")
     if result["padj"].dropna().lt(0).any() or result["padj"].dropna().gt(1).any():
         errors.append("padj must be between 0 and 1 or NA.")
     if "pvalue" in result and (result["pvalue"].dropna().lt(0).any() or result["pvalue"].dropna().gt(1).any()):
@@ -564,7 +620,15 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
         return ValidationResult(False, errors=("peak_id must be non-empty and non-missing.",))
     if result["peak_id"].duplicated().any():
         return ValidationResult(False, errors=("Duplicate peak_id values are not allowed.",))
-    standardized = _standard_dar(result, "dar_table", padj_threshold, lfc_threshold)
+    if explicit_flags:
+        transforms.append(_transform_record(
+            "dar_explicit_na_flags", len(result), len(result),
+            {"source": "explicit_standard_columns", "padj_source": "explicit",
+             "lfc_source": "explicit", "padj_na_rows": int(result["padj_is_na"].sum()),
+             "lfc_na_rows": int(result["lfc_is_na"].sum()), "total_rows": len(result)},
+        ))
+    standardized = _standard_dar(result, "dar_table", padj_threshold, lfc_threshold,
+                                 preserve_na_flags=explicit_flags)
     standardized.attrs["transforms"] = list(transforms)
     return ValidationResult(True, standardized, transforms=tuple(transforms))
 

@@ -2084,11 +2084,19 @@ def _render_atac_dar_run_controls(counts, metadata, reference, test, lang):
             st.error(ui(f"DAR failed: {error}", lang, f"DARに失敗しました: {error}"))
 
 
+def _invalidate_dar_attempt():
+    """Discard previous DAR-derived data while retaining the selected upload."""
+    for key in ("atac_input_df", "atac_counts_df", "atac_metadata"):
+        st.session_state[key] = None
+    reset_atac_results()
+
+
 def _render_atac_dar_table_controls(uploaded_file, separator, lang):
     try:
         uploaded_file.seek(0)
         source_columns = list(pd.read_csv(uploaded_file, sep=separator, nrows=0).columns)
     except Exception as error:
+        _invalidate_dar_attempt()
         st.error(ui(f"Could not read DAR header: {error}", lang, f"DARヘッダーを読めません: {error}"))
         return
     st.caption(ui("Confirm a source column when automatic alias detection is insufficient.", lang,
@@ -2119,7 +2127,10 @@ def _render_atac_dar_table_controls(uploaded_file, separator, lang):
                   "DARのcontrastラベルを正確に入力してください。BRIMはファイル名から方向を推測せず、log2FCを反転しません。"
                   "ラベルは入力どおりに扱われます。reference/testを取り違えると増減が逆に解釈されますが、"
                   "データからは検出できません。元のDAR表・DEGの比較方向を確認してください。"))
+    st.caption(ui("Existing peak IDs are preserved; after 1-based coordinate conversion they may differ from the converted coordinates.", lang,
+                  "既存のpeak IDは保持されます。1-based座標の変換後、IDの座標表示と変換後の座標が一致しない場合があります。"))
     if st.button(ui("Validate DAR table", lang, "DAR表を検証"), key="atac_validate_dar"):
+        _invalidate_dar_attempt()
         if not reference or not test or reference == test:
             st.error(ui("Reference and test conditions must be non-empty and different.", lang,
                         "基準群と比較群は空でなく、異なる名前にしてください。"))
@@ -2143,7 +2154,8 @@ def _render_atac_dar_table_controls(uploaded_file, separator, lang):
             }
             reset_peak_mapping_results()
             st.success(ui("DAR table validated.", lang, "DAR表を検証しました。"))
-        except brim_atac.ATACError as error:
+        except Exception as error:
+            _invalidate_dar_attempt()
             st.error(str(error))
 
 

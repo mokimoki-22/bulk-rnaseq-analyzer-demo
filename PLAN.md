@@ -1,8 +1,8 @@
 # PLAN.md — BRIM v2.0 実装計画
 
 - 対応設計書: `docs/BRIM_RNA_ATAC_Integration_Design_v2.md`（版2.0, 2026-09-04）
-- 現在Phase: **Phase 7 実データ検証の事前確認**
-- 最終更新: 2026-12-02
+- 現在Phase: **Phase 7 GSE157359実データ検証の事前確認**
+- 最終更新: 2026-11-28
 
 ## Current development status
 
@@ -11,16 +11,33 @@
 
 - **2026-12-05 最新の現在地:** 以降にある旧Next taskや「未接続」はその時点の履歴。この記載が優先。Phase 7のID保持・M25参照の明示変換・partial比較は製品コードへ実装し、ローカルの指定テストとA/Bローカル限定GO、C判断を完了。新経路はmouse/single studyの明示選択のみで、参照・入力・条件・少数検体の警告を記録する。一般の0件mappingと通常RNAの極大countは未修正。
 - **OPEN QUESTION（2026-12-05、Streamlit 1.39）:** 別フォルダにStreamlit 1.39とその依存を用意し、Single Study選択時に `st.button(..., width="stretch")` が未対応でTypeErrorとなることを確認。変更前commit `28690ce` のアプリcopyでも同条件で同じエラーを再現したため、今回のID変更に固有とは判断しない。依存は現行環境と異なる別セットであり全環境の証明ではない。要求version `>=1.39` と実挙動が不一致。今回のSingle Study・ID保持代表経路の幅指定と入れ子表示を修正し、1.39隔離環境で人工入力からDEG結果の画面表示まで確認。色設定の内側の折りたたみは廃止。Multi Study等には未修正のwidth指定が残り、全画面互換性は未確認。依存下限変更やテストskipは行っていない。
-- **Next task（2026-12-05）:** Single StudyのStreamlit 1.39局所修正に対応するGitHub Actions 4環境の結果を確認し、A/B監査とC判断を経て次の作業を決める。全画面互換性や実データ検証の完了は主張しない。
-- **Streamlit 1.39局所修正（C判断、2026-12-05）:** Single Study・ID保持代表経路の幅指定と色設定の入れ子を修正。1.39隔離環境で人工ID入力→DEG結果1件と標準サンプル1件、現行1.67環境で新テストとID画面suite計9件および標準サンプル1件が成功。health 200。A/Bローカル限定GO、新CI未確認。ほかの画面のwidth指定や全画面互換性・実データ精度は未確認。
+- **設計再監査:** Cの具体的な入力契約・失効・provenance・受入条件は `docs/phase7_dar_na_roundtrip_design_20261207.md`。A/B双方の設計GOとCの実装判断は2026-12-07に完了。実装後の独立監査は未了。
+- **一時停止時の作業記録（2026-12-07）:** A/B設計GO・C判断後、DAR再入力の製品修正と合成テストを作成中。`brim_atac.py`、`Bulk_RNAseq_Analyzer.py`、新規 `tests/test_dar_roundtrip.py`・`tests/test_dar_roundtrip_ui.py` は未コミット。最初のcore/旧ATAC試験は60 passed、UI試験は1 passed（その後coreに衝突検出と追加試験を加えたため再実行が必要）。関連全体の回帰テストはユーザーの一時停止指示により中断し、完了結果なし。次は現差分を確認し、追加試験・既存ATAC/UI/統合/出力の回帰と最小起動、A/B事後監査、C判断を完了。B先行指摘の例外途中の失効は修正済みだが、追加の例外/ZIP試験と監査は未完了。最初に作業コピーで既存テストを試した際の1失敗は参照ファイル欠如によるもので、本来のrepoで60件成功。実データ・正式検証・Phase完了の承認ではなく、既存未コミット変更も保護する。
+- **Next task（C判断、2026-12-07：DAR欠損の再入力修正）:** A/B独立の設計GOを受け、`docs/phase7_dar_na_roundtrip_design_20261207.md` のNAフラグ保持、再分類、衝突検出、失敗時失効、両JSONの由来、座標/既存IDの説明と合成回帰試験に限り実装。既存flagなし契約とテストを維持し、実装後はA/B事後監査・必要な検証まで完了としない。実データ精度やPhase全体の完了ではない。
+- **前のNext task（設計段階）:** `brim_atac.py` のDAR表入口で、保存済み補完値とNA flagsの再入力時に欠損を失い得る問題について、まず修復設計とA/B事前監査のみ行う。明示flagsの型・有無・片側欠落・数値NAや補完値との矛盾・無効時停止、flagsなし外部表との互換、0/1-based変換、出力/provenanceと全行一致を合成fixtureで具体化。未検定は未検定として保持し、推測で補完・既存テスト弱化・生データ公開はしない。設計が合意されるまで製品実装しない。partial、formal case、原著再現、個体/QCやR/Python差の原因・精度の合否は未完了。
+- **C判断（2026-12-06、DAR欠損復元）:** 保存済みATAC DAR表のpadj/LFCには欠損補完値があり、既存DAR読込はNAフラグを数値の欠損から再作成するため、そのままの再入力は禁じる。保存表と別プロセスrawのhash、一意ID、全行NA mask・未補完値を照合し、フラグ真のpadj/LFCだけをNAに戻す非公開の別CSVを新規作成する。行順・座標・他列・非対象値を保ち、前後hashと復元数を記録。通常DAR入口へ0-based操作仮定で再読込し、全行の欠損フラグ・分類・統計値・座標と元表を照合する。非盲検の探索準備であり、新しい統計値計算や座標起源の証明ではない。製品コード・入力契約は変更しない。A/Bが証拠を再審査し両者GOまで統合しない。実データ・派生CSVは公開repoに置かない。
+- **探索準備の経過（2026-12-06）:** 非公開DAR表は復元CSVの通常入口readbackで253,707行の座標・分類・NA mask一致、padj NA 182,008件。RNA 43,629 IDとM25 55,401 IDは一意、共有42,168、RNA padj/LFC NA 19,477/19,472は別processのraw maskと一致。A/Bは非公開探索の開始に限定GO。アプリ実操作の最初の試行はmapping後に画面再描画がなく中断し、成功ではない。再描画を入れた再試行のログにはLevel 1統合の画面操作に到達したと記録されるが、結果stateの確認より前のログで、結果表・hashが残らずLevel 1結果の存在と内容は未検証。partial比較がAppTest制限1800秒を超えたため未完了として当該processを停止し `INTERRUPTED_TIMEOUT.txt` に記録。Level 1結果も保存・監査しておらず成功結果ではない。処理時間・必要な対策をA/B/Cが判断する。記録はworkspaceの `gse157359_dar_na_restore_20261206/`、`gse157359_ui_integration_20261206_retry2/` と同名log。終了状態・FAILED記録・hashを確かめるまで成功としない。探索は非盲検、座標は0-basedの操作仮定、n=2対4、正式caseや独立精度証明ではない。
+- **partial性能試作（2026-12-06、C判断）:** 合成10,000 RNA/1,200 peakの一例ではmapped RNA絞り約24.10→2.67秒、共通summary一括化約23.71→4.18秒だったが、前者は未mapped不正値の拒否が失われ、後者は混合型・複数行の120例中12例で旧版とdtypeまたは欠損表現が違った。A/Bは製品反映NO-GO、Cは一括化と十分条件を証明できない条件付き高速化を不採用と判断。実データpartial未完了、製品解析ロジックは変更していない。詳細はworkspaceの `p7_semantics_probe_20261206.json`、`p7_batch_mixedtypes_20261206.json`、`p7_batch_benchmark_retry_20261206/report.json`。
+- **保存証拠の独立監査（2026-12-06）:** A/Bは旧RNA/ATAC結果・欠損復元DAR等のファイルhashと以前の記録の一致を独立確認。旧recordのRNA padj/LFC NA 19,477/19,472、ATAC 182,008/0、Sham2/DD4、~conditionを確認。retry2の実行時入力hash・Level 1表・出力hash・完了markerは残らず、全行分類・結果値・共有率・該当bytesの実使用を独立検証できない。partialも未生成。記録 `C:/Users/moki/Desktop/ataq_bulk/GSE157359_探索証拠監査_20261206.md`。
+- **Level 1限定探索の保存（2026-12-06、独立監査待ち）:** A/Bが事前に限定GOした `C:/Users/moki/Desktop/ataq_bulk/run_gse157359_level1_only_v2_20261206.py` が終了。非公開 `gse157359_level1_only_v2_20261206/` にCOMPLETEDとrecord、ZIP生成時に捕捉した出力10件を保存。担当者がrecord hashと全10ファイルhash一致、FAILED不在を確認。記録上はRNA 43,629行、DAR 253,707行、integration edges 173,376行、gene summary 43,629行。A/Bは上記に記載の範囲で独立に内部整合を監査済み。partialは実行しておらず未完了。少数n、非盲検、0-based座標仮定、個体対応/QC・権利/独立精度の未確認は維持。
+- **C判断（2026-12-06、R比較準備）:** 既存 `C:/R/bin/Rscript.exe` はR 4.4.2、DESeq2/BiocManager未導入。公式CRAN/Bioconductorからworkspace内の新規専用ライブラリにlibを明示し非対話で取得・導入する。既存C:/R/libraryや利用者ライブラリ、repo環境は変更せず自動更新しない。取得元・依存・R/Bioc/package版・sessionInfo・ログを記録し、実データは送信しない。実データ解析前に~condition、Sham2/DD4、ratio size factors、parametric、alpha .05、独立フィルタ、Cook設定・許容差と差分の判断方法を固定しA/B事前監査する。同名設定の両実装が同じアルゴリズムとは仮定しない。失敗時は未実施のまま再判断。
+- **C判断（2026-12-07、基準群の表現の限定調査）:** 現Phase Next taskを継続。同一RNA入力の検体順とversion/設定からfitなしで再構成したPy設計行列、Rのfactor指定によるmodel.matrixを確認する。どちらも旧runに保存された行列そのものではない。保存済hashを確認しzero対象・利用可能なCook/置換・収束flagを照合、未取得R情報は未確認。基準群の表現の影響は人工countsで同一counts/size factors/dispersion/contrastを固定しPyの基準群だけを変えてLFC・収束・警告を比較。実データの条件変更や製品コード変更はしない。分散の同義が証明されるまで数値比較しない。プロトコル・人工fixture・コードをA/B事前監査し、結果は因果/バグ/科学的正解と断定せず、A/B事後監査後Cが再判断する。
+- **R/Python推定の一巡（2026-12-07、A/B限定GO）:** 実入力条件でfitなしの再構成ではRはSham基準、PyはDD基準だがcontrastはいずれもDD/Sham。旧runの行列そのものは未保存。合成100 geneの同一Py solverでcounts/sf/dispを固定し基準表現のみ変更、両方100件収束、最大LFC差2.66055e-6、最大mu差0.000193、符号逆転0。A/B独立再計算・hash確認。実データの最大差0.07671や30符号差の原因、正確性/bugは未確定。zero mask 43,629全行一致、R非zero pvalue NAとPy Cook flagはいずれも同じ5件だがp欠損の原因は未証明。分散値は定義と時点が同義と確定せず比較しない。非公開workspace `r_python_design_reconstruction_20261207/`、`synthetic_reference_basis_20261207/`、B監査 `audit_b_reference_basis_20261207/report.json`。
+- **R/Python中間値の確認（2026-12-06、A/B限定GO）:** 同一入力・設定の両再計算は旧各結果の全gene・NA/±Inf・6統計の診断再現gateに合格。6 size factors、43,629×6 normalized counts、43,629 meansはR/Py間の診断tol超0、最大絶対差はそれぞれ3.77e-15、5.46e-11、4.00e-11。A/Bが独立照合。今回の差を単純な正規化値の違いで説明する根拠は見つからないが、原因特定や完全な同等性/精度合格ではない。分散4組は定義・refit時点未確認で保存のみ、Python独立filter threshold未保存、R matrixStats build警告。非公開workspace `gse157359_r_python_intermediates_20261206/`、A `audit_a_intermediates_20261206.json`、B `gse157359_intermediates_audit_b_20261206/report.json`。
+- **R/PyDESeq2非公開RNA比較（2026-12-06、A/B記録整合GO）:** GSE157359 RNAをSham2/DD4、~condition、DD/ShamでR 4.4.2/DESeq2 1.46.0と既存PyDESeq2 0.5.4 raw比較。A/Bが43,629 ID、入力5・出力11 hash、6統計値NA maskと全行集計を独立確認。NA maskは全項目で一致。比較可能LFC 24,157件中30件で符号相違（各方法|LFC|最大0.01443/0.02186）、24,028件が診断的許容差1e-8+1e-6*|Python|を超過、最大絶対差0.07671。padj/LFC双方が比較可能な24,152件で両者ともpadj<=.05かつ|LFC|>=1を満たす遺伝子0。これは効果不在や精度合格の証拠ではない。R fit parametric、filter threshold .04594986、Cook除外件数未確定、matrixStatsはR4.4.3でbuilt警告。Pythonのsize factor/dispersion/filter中間値は未保存で差の原因・許容性は未解明。記録は非公開workspace `gse157359_r_deseq2_exploratory_20261206/`、監査A `audit_a_r_deseq2_20261206.json`・B `gse157359_r_comparison_audit_b_20261206/report.json`。非盲検/未QC、原著再現・真値・ATAC/partial/formal case/phase完了ではない。
+- **R版DESeq2の隔離環境（2026-12-06）:** 既存C:/RのR 4.4.2を使用し、workspace `R_DESeq2_isolated_20261206/library/` にBioconductor 3.20・DESeq2 1.46.0を導入。初回はsourceのみのGenomeInfoDbDataがbinary指定で欠落し失敗、公式1.2.13 sourceを別途検査・hash記録後、専用libraryに追加して読み込み成功。既存R libraryは変更せず、500遺伝子の人工smoke成功。A/Bはworkspace `R_DESeq2_比較プロトコル_20261206.md` の設計範囲に限定GO。実データ比較コード自体は作成後に事前監査が必要で、実データ比較・独立精度は未実施。
+- **非公開Level 1の独立監査（2026-12-06、A/B限定GO）:** COMPLETED/record/出力10件と入力のhashを確認。全mapping 233,703、統合edge 173,376、gene 43,629のNA・閾値・方向・class・遺伝子集計、代表peak/source edge IDsをA/Bが各自別式で照合し不一致0。RNAにmappingしたgene 32,243、RNA mappingなし11,386。旧RNA padj NA 19,477・ATAC padj NA 182,008。A/Bの報告はworkspace `audit_a_level1_full_20261206.json`、`gse157359_level1_audit_b_20261206/report.json`。幾何学mappingの全再計算・多重補正法そのものは未検証。非盲検、n=2/4、sex/TH未調整、0-based操作仮定、参照版差・個体/QC・権利を保持。原著再現/別実装の統計精度/partial/formal case/Phase完了の証明ではない。
+- **CI・最終監査（2026-12-06）:** `de519d3`のGitHub Actions run `47608751735` はWindows/Ubuntu × Python 3.11/3.12の4環境で成功。A/BはSingle Study・ID保持代表経路の局所修正に最終GO（BはCIを独立確認）。他画面の1.39互換、実データ精度、Phase 7完了は対象外。
+- **Streamlit 1.39局所修正（C判断、2026-12-05）:** Single Study・ID保持代表経路の幅指定と色設定の入れ子を修正。1.39隔離環境で人工ID入力→DEG結果1件と標準サンプル1件、現行1.67環境で新テストとID画面suite計9件および標準サンプル1件が成功。health 200。A/Bローカル限定GO。該当CIは後続記録のとおり成功。ほかの画面のwidth指定や全画面互換性・実データ精度は未確認。
 - **CI・監査:** commit `bc76534` のGitHub Actions run `47578863671` はWindows/Ubuntu × Python 3.11/3.12の4環境で成功。A/BはID接続変更とCIに限定してGO。Phase 7完了・実データ採用・次Phase移行のGOではない。
 - **検証:** 関連テスト307件成功（PyDESeq2警告13件）、画面suite 27件成功（警告1件）、追加変数の消去を加えた後の新画面8件成功（警告1件）、ローカルStreamlit health OK。人工参照と画像生成は該当画面試験でmock。監査A/Bはローカル範囲限定GO、全suiteの独立再実行ではない。
+
 
 - **次PCでの再開手順（2026-10-02時点の履歴）:** 当時の共有commitは`60f7702`。別PCの既存cloneで
   `git status --short --branch`を確認し、未コミット変更がなければ`git pull --ff-only origin main`を実行する。
   `git log -1 --oneline`が`60f7702`以降であることを確認してから作業する。環境未作成の場合だけ
   `.venv`を作り`python -m pip install -r requirements.txt`を実行し、READMEの方法でアプリを起動する。
-- **履歴（2026-10-02）:** commit `60f7702`で、同梱RNAサンプルの重複gene symbolがDEGで発生させる
+- **直近の作業:** commit `60f7702`で、同梱RNAサンプルの重複gene symbolがDEGで発生させる
   `cannot reindex on an axis with duplicate labels`を修正した。同名行のcountを既存規則で合算し、件数をUIとprovenanceに記録する。
   RNA 17件、ATAC 46件の関連テストが成功。Bulk RNAと同じ12サンプル・3群を持つ人工ATACデータを追加した。
 - **マルチオミクスサンプルの手動操作:** UploadタブでRNAサンプルを読み込み、12サンプルを
@@ -34,9 +51,23 @@
 - **Phase 6で残っていた作業（2026-10-02時点）:** この実サンプルの手動UI経路確認に加え、motif結果ファイルの実アップロード経路と監査役A・Bの最終監査。
   これらが完了するまでPhase 6を完了扱いにせず、Phase 7を開始しない。
 
-- **Current phase:** Phase 6完了。Phase 7の実データ検証・公開は未完了。GSE157359を候補として事前確認中で、正式採用・実データ解析は未実施。以前のGSE204736は未採用。
-- **少数検体・ATAC数値安全:** 各群1・2検体を受け付け3以上を推奨し、1対1は分散推定ができないため停止する。ATAC count・座標・TSSの数値精度を検査し、危険な値は明示拒否する。Phase 7 v1の3検体基準を維持しv2に少数検体方針を記録する。関連テストと画面起動を確認した。大容量ファイルのメモリ使用量、実データへの適用、正式検証は未確認。
-- **履歴: 以前のNext task（2026-12-02）:** GSE157359のRNA/ATACの同一動物対応、QC、ID版番号と明示変換契約、座標、原著との差、利用・再配布条件を確認する。A/B監査とC判断を経てプロトコルを固定し、未解決のまま実データ解析を開始しない。一部の過去調査資料は共有されていないため、別PCでは資料と根拠を再確認する。
+- **履歴: GSE157359 n=2の初回許可（2026-11-30）:** ユーザーはSham 2・DD 4を許可し、3以上が望ましく2では不確実性が大きいことの明示を要求。旧GSE204736調査は保持。GSE157359の事前資料確認中、既存Phase 7 validatorは各群3未満を拒否し、RNA IDとM25参照の完全一致0件（参照ID版番号を診断上除外すると42,168/43,629一致）と判明。元IDは未変更。試料対応・ID契約・座標・権利・validatorの取り扱いは未確定で正式case解析は未実行。A/B事前調査監査とC判断に従い、具体策を実装前に報告する。ローカル案 `C:/Users/moki/Desktop/ataq_bulk/GSE157359_Phase7_検証プロトコル案.md`。
+- **少数検体対応（low-n-user-policy-2026-12-01）:** ユーザー最新方針: 各群1・2検体を受け付け、3検体以上を推奨。1対1は既存PyDESeq2で分散推定不能のため停止、1対2以上は強い警告付きで試行し成功は保証しない。通常RNA/ATACの選択群数・警告を結果/provenanceに記録し、比較切替時の下流結果を無効化。ATAC coreの既定呼出は従来どおり1検体を拒否、UIは明示opt-in。Phase 7 v1は3以上を維持し、v2は明示policyと少数例警告・v2 manifest検証を追加。A/B実装監査GO。関連テスト189件成功（PyDESeq2小標本などの警告あり）。正式GSE157359解析はID整合・試料・座標・権利等が未確定のため未実施。
+- **ATAC数値安全修正（2026-12-02、commit `28690ce`をGitHubへ反映済み）:** countおよび座標の丸め・桁あふれを防ぐ検査と、TSS・距離計算の安全対策を追加。対象repoで関連140件成功、警告11件（PyDESeq2の分散傾向・少数検体の自由度）。架空データの画面通しは別作業コピーで成功。A/B反映後監査はローカル修正に限定GO（試験・起動結果は担当者報告に基づく）。大容量のメモリ、実データ適格性、正式検証・公開は未確認。極大値の一部は誤計算回避のため明示拒否。
+- **Current phase:** Phase 6完了、Phase 7実データ検証・公開は未完了。ユーザー指定GSE157359を候補として事前確認中。1・2検体を受け付け3以上を推奨する少数検体対応は実装・関連テスト済みだが、GSE157359の正式採用・実データ解析は未実施。旧GSE204736、GSE167488、TCGAの調査は履歴として保持。
+- **履歴: GSE204736の未解決事項（2026-11-30時点）:** ユーザーはAK009を同一pool検証から暫定除外しAK010～012の各群n=3を候補指定、正式採用は保留。原著metadataのRNA/ATAC `mouse_id`は該当3 batchで文字列一致するが物理的分取と独立性の証明ではない。公開ATAC行列にstart=0が1行あり座標規約未確定。RNA行列471列とTable 1の469件には行列のみ4件・表のみ2件の差があり原因不明。当時、GSE204736の実解析・統合・その調査に基づくアプリ変更は未実施。詳細 `docs/phase7_gse204736_candidate.md` と作業領域 `GSE204736_調査報告.md`。
+- **Resume note (2026-11-30):** ATAC・RNAそれぞれ候補6列は公式試料titleと6/6一致。公開索引ではATAC患者ラベル3組が候補だがRNAとの個別対応は未確認。過去のGEO説明コード監査待ちは解消し、その後の索引照合は未完了。詳細は `docs/phase7_gse167488_feasibility.md`。
+- **探索的動作確認（2026-12-03、C判断・A/B事後監査GO）:** ユーザーの希望により追加の試料対応調査を反復せず、提供済GSE157359のSham 2列・DD 4列について、RNAとATACを独立に `~condition` で探索的に動作確認する。正式case採用や全6組の同一動物対応・QC証明は行わない。RNAは元IDを保持し事前low-count filterなし、ATACは付属BEDとの全行照合後、元ID対応とhashを記録した別ファイルへ座標表記を整え、0-based half-openを操作上の仮定として明示する。両方でShamをreference、DDをtest、padj 0.05・|log2FC| 1.0を表示分類条件とし、ATACはmedian-of-ratios、prefilter無効。元データは変更せず派生物・結果は非公開。n=2、sex/TH未調整、原著モデルとの差、QCと試料対応、座標由来、ID版、権利の未確認を出力に残す。RNA/ATAC統合、mapping、正式v3 markerは行わない。形式・設定・元/派生hash・出力先を固定し、RNAとATACを別々に実UI実行してA/Bが行数・NAフラグ・結果分類・hashを照合した。RNA 43,629行、padj NA 19,477；ATAC 253,707行、padj NA 182,008。NAの原因と独立した統計精度比較は未確認。結果・詳細は非公開のローカル作業領域に保存し、正式caseは未実施。
+- **RNA別プロセス検算（2026-12-03）:** 同じPyDESeq2 0.5.4を別コード・別プロセスで実行し、探索的RNA UI結果43,629遺伝子のID・NAパターン・比較可能な統計値と画面のstrict分類を照合。固定許容差を超える数値差と分類差は0、raw stat NA 19,472行のUI側元maskは補完済みで検証不能。A/Bが保存済み結果を独立照合し限定GO。同じ統計実装の経路検算であり、R DESeq2など別実装による精度証明、原著再現、formal case、paired/QCの証明ではない。生データと結果は非公開。
+- **ATAC別プロセス検算（2026-12-03）:** 同じPyDESeq2 0.5.4を別コード・別processで実行し、253,707ピークの5統計のNA mask・許容差・inclusive分類に不一致なし。A/B事後監査GO。同一統計実装の経路検算に限り、R等別実装の精度や原著再現・paired/QC・座標真実の証明ではない。
+- **設計監査進捗（2026-12-03）:** CはMulti-omicsの明示opt-in時のみRNA IDを保持する案Bを設計上の暫定優先案と判断。Aは設計GO、Bは条件付き設計GOであり、いずれも実装GOではない。Next taskは継続中。実コードに基づくID入力・symbol専用機能・状態失効・Windows参照読取の具体化後、A/B再監査とC判断を行う。詳細は非公開workspaceの設計メモ。実データ・formal v3は未着手。
+- **OPEN QUESTION（2026-12-04、設計調査中）:** 隔離AppTestで、peak–gene対応付け0件のとき結果表示がKeyErrorになる欠陥候補を確認。実データ・実browser未確認。A/Bは観察と設計比較に限定GO、Cはcoreの公開返却値を変えずUI境界で正常0件を扱う案を優先。未実行/失敗との区別、再実行時の旧結果失効、0件CSV/ZIP/provenance互換は実装前監査が必要。製品修正・性能最適化は未実施で、Next taskとPhaseは変更しない。詳細な設計・合成記録は当PCの非公開workspaceにあり、GitHubには未反映。
+- **ID接続設計（2026-12-04）:** 遺伝子ID保持とM25参照の明示変換、同一参照によるpartial比較の最小設計をA/Bが設計限定GO、Cが設計・監査完了と判断。実装前説明済み。詳細は `docs/phase7_id_connection_design_20261204.md`。実装・実データ統合・formal caseは未完了。
+- **参照処理の部分実装（2026-12-04）:** 未接続の `phase7_id_reference.py` と合成テストを追加。固定M25参照照合、版番号除去・衝突拒否、派生参照とhash、座標検査を実装。関連40件成功、A/Bは参照部品のみ事後GO。画面・partial入口・状態失効・実参照への新処理適用は未実施。Next taskは継続中。
+- **OPEN QUESTION（2026-12-04、RNA極大count）:** 監査Aは架空値 `[2**63+1, 2**63-1, 1]` を既存 `prepare_count_matrix` に与えると負値への桁あふれ後に受理される例を再現。通常RNA経路は未修正。新ID入力の隔離試作は整数精度の安全範囲外を拒否するが、本番接続・全入力安全性は未確認。修正方針と優先度は現在のNext taskから切り分けて要判断。
+- **C判断（2026-12-05、製品差分）:** 同Phase 7の現Next taskとして、A/B隔離試作限定GO後、必要なID保持・明示参照変換・partial比較と合成テストを現repoへ選別移植する。移植後に同じ差分で新経路、旧RNA-only/ATAC/統合、v1/v2/CLI、少数nの回帰を実行しA/B事後監査を受ける。実データ、正式case、独立統計精度、通常RNA極大count、一般の0件mappingは別途未解決。1.39/CI未実行なら未確認と明記。製品完成・公開の承認ではない。
+- **Next task:** 同Phase 7で上記の設計に基づくID保持・明示参照変換・partial比較入口の実装と合成/既存回帰テストを行う。着手前に必要なA/B監査条件を確認する。既存RNA-only/v1/v2/CLIを維持し、正式実データ・試料対応/QC・座標・権利は別途判断。
+- **P7.10手順逸脱:** 静的公開資料の検索の一部をA・B双方の事前GO受領前に実行した。後にA・B計画GO、初回事後監査B GO・A条件付きNO-GO、C是正判断後にA・B独立再監査GO。履歴と再発防止策は上記文書に記録。追加ファイル・live APIの試料metadata取得、個別照合、症例選定、解析、公開は行っていない。
 - **P7.1入力契約（C判断）:** gene_symbolではgene ID単位の比較が曖昧なため、標準化済みのunique canonical gene_idのみを受理し暗黙変換しない。full edgeの`multiple`はpromoter+nearestの整合する証拠のみ許容する。具体的な拒否条件と追加テストはPhase 7計画§3に記録。
 - **P7.1 RNA欠落（C判断）:** RNA結果にないmapped geneはnot-testedと区別して`not_in_rna_results`に保持し、Jaccardから除外。共有ID 0件は停止、80%未満は警告。詳細・テストはPhase 7計画§3。
 - **P7.1完了（2026-11-28）:** 比較専用純粋関数とsynthetic testを実装。full edgeを入力DAR/referenceから再構築して内容を照合し、未検定・RNA不在・unmappedを区別する。ローカルPython 3.12の関連77件と全体308件が成功。実装commit `f6087b0`のGitHub Actions run `46191886709`はUbuntu/Windows × Python 3.11/3.12の4環境すべて成功。A・B最終GO、CがP7.1完了とP7.2着手を判断。実データ・CLI・外部通信には未着手。
@@ -44,7 +75,8 @@
 - **P7.3完了:** 未記入templateと検証専用offline validatorを実装。実装commit `8850d07`でPython 3.12関連157件成功（分散推定の警告3件）、GitHub Actions run `46222558379`の4環境成功、A・B最終GO。CはP7.3完了とP7.4の限定作業を判断。実データ取得・外部通信・公開は行っていない。
 - **P7.4完了:** protocol再検証と宣言hashの形式・対応を検査するoffline validatorを実装。commit `31596e3`でPython 3.12関連197件成功（分散推定の警告3件）、GitHub Actions run `46282245107`の4環境成功、A・B最終GO、Cが完了を判断。実ファイルの存在・内容hashや実データ検証は未確認。
 - **P7.5完了:** 公開資料による候補比較を`docs/phase7_public_candidate_review.md`に記録、A・B最終監査GO。CはTCGAを公開資料の詳細調査対象として暫定優先しP7.6を決定。本採用や取得の許可ではなく、同一biosample・2群各3組・権利等は未確認。GSE74912原著のhg19版は現行build条件に不適合。GEO一部ページは検索保存表示に依存し、直接再確認が必要。
-- **P7.6完了:** 公開論文・GDC資料・公開チュートリアルの詳細調査を`docs/phase7_tcga_public_metadata_review.md`に記録し、A・B再監査GO、C完了判断。食道がん2群を暫定優先するが1:1・独立性・raw count・anchor・利用条件は未確定。当時の次の補助資料1件にはユーザーの明示許可が必要だった。その後に許可を得てローカル確認した。
+- **P7.6完了:** 公開論文・GDC資料・公開チュートリアルの詳細調査を`docs/phase7_tcga_public_metadata_review.md`に記録し、A・B再監査GO、C完了判断。食道がん2群を暫定優先するが1:1・独立性・raw count・anchor・利用条件は未確定。次の補助資料1件の取得・確認にはユーザーの明示許可が必要。
+- **P7.7完了（ローカル記録）:** ユーザーの明示許可を得てData S1を1件だけローカル確認。A・B独立確認とC判断: ドナー単位のRNAデータ有無とATAC組織片・技術反復の項目はあるが、RNA側sampleとの厳密な1:1対応はこの資料だけでは証明できない。原本・個別参加者情報はrepositoryに含めない。候補の本採用・研究count取得・解析・公開は未実施。
 - **Status:** Phase 4完了（2026-09-20）。commit `d2674ec`のGitHub Actions（run `35507389636`、
   Ubuntu/Windows × Python 3.11/3.12の4環境）は成功。監査役A・Bの指摘（ORA背景遺伝子の
   定義・件数の表示、`mixed_accessibility`の方向非依存ラベル、README/CHANGELOG/PLANの整合、
@@ -530,7 +562,7 @@ BRIM sample RNAとsample ATACから一連の解析・出力が完了する。
 
 ## Phase 7: 検証と公開
 
-**状態:** 現在はGSE157359の事前確認中。P7.7の許可待ちは過去の状態であり、補助資料は許可を得てローカル確認済み。実データ検証・公開は未完了。現時点の判断と次の作業は冒頭のCurrent development statusを参照。
+**状態:** ユーザー指定GSE157359の事前確認中。少数検体対応は実装・関連テスト済み。正式実データ解析・公開は未完了。GSE167488は過去の候補調査として保持。
 **設計書参照:** §17.3, §21
 
 **前提（Phase 0.5再監査からの残存事項）**
