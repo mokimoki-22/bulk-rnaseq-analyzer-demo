@@ -9,7 +9,7 @@
 この節を、PCやCodexを切り替えて作業を再開するときの唯一の現在地とする。
 実装前に`AGENTS.md`、この節、関連する`ARCHITECTURE.md`と設計書を確認すること。
 
-- **2026-12-07 partial比較の性能修正:** `summarize_integration_by_gene` で `DataFrame.copy()` が `attrs`（RNA表全体）を遺伝子ごとに深くコピーしていたため低速だった。attrsを外した浅いビュー上で処理し、RNAのみ遺伝子の行追加（`loc`拡張）もリスト蓄積＋1回concatへ変更。旧実装との差分試験（ランダム150＋監査300件、dtype込み）は差0。合成規模で約1.4〜2倍、規模拡大時の増え方は改善したが完全な線形ではない。実データでのpartial再実行・実測は未実施（実データ非公開のため作業領域で行う）。
+- **2026-12-07 partial比較の性能修正:** `summarize_integration_by_gene` で `DataFrame.copy()` が `attrs`（RNA表全体）を遺伝子ごとに深くコピーしていたため低速だった。attrsを外した浅いビュー上で処理し、RNAのみ遺伝子の行追加（`loc`拡張）もリスト蓄積＋1回concatへ変更。旧実装との差分試験（ランダム150＋監査300件、dtype込み）は差0。合成規模で約1.4〜2倍、規模拡大時の増え方は改善したが完全な線形ではない。実規模の合成ベンチ（RNA 43,000遺伝子・mapped 32,000・edge 12万）で `summarize_integration_by_gene` 1回 約83秒（以前の実データpartialは1800秒超で打切り）。実データそのものでのpartial再実行は未実施。全テスト578 passed。
 - **2026-12-05 最新の現在地:** 以降にある旧Next taskや「未接続」はその時点の履歴。この記載が優先。Phase 7のID保持・M25参照の明示変換・partial比較は製品コードへ実装し、ローカルの指定テストとA/Bローカル限定GO、C判断を完了。新経路はmouse/single studyの明示選択のみで、参照・入力・条件・少数検体の警告を記録する。一般の0件mappingと通常RNAの極大countは未修正。
 - **OPEN QUESTION（2026-12-05、Streamlit 1.39）:** 別フォルダにStreamlit 1.39とその依存を用意し、Single Study選択時に `st.button(..., width="stretch")` が未対応でTypeErrorとなることを確認。変更前commit `28690ce` のアプリcopyでも同条件で同じエラーを再現したため、今回のID変更に固有とは判断しない。依存は現行環境と異なる別セットであり全環境の証明ではない。要求version `>=1.39` と実挙動が不一致。今回のSingle Study・ID保持代表経路の幅指定と入れ子表示を修正し、1.39隔離環境で人工入力からDEG結果の画面表示まで確認。色設定の内側の折りたたみは廃止。Multi Study等には未修正のwidth指定が残り、全画面互換性は未確認。依存下限変更やテストskipは行っていない。
 - **設計再監査:** Cの具体的な入力契約・失効・provenance・受入条件は `docs/phase7_dar_na_roundtrip_design_20261207.md`。A/B双方の設計GOとCの実装判断は2026-12-07に完了。
