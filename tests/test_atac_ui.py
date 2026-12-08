@@ -202,3 +202,27 @@ def test_dar_table_atac_ui_validates_independently_and_renders_japanese(monkeypa
     assert not app.exception
     assert app.session_state["atac_qc_summary"] is not None
     assert any("ATAC-seq解析" in header.value for header in app.header)
+
+
+def test_zero_mapped_edges_show_a_message_instead_of_crashing(monkeypatch):
+    uploaded = _uploaded(
+        "peak,control_0,control_1,control_2,treated_0,treated_1,treated_2\n"
+        "chr1:100-200,20,21,22,30,31,32\nchr1:300-400,40,41,42,50,51,52\n", "atac_counts.csv")
+    _install_atac_uploader(monkeypatch, uploaded)
+    monkeypatch.setattr(brim_atac, "run_dar", _fake_dar)
+    app = AppTest.from_file(str(ROOT / "Bulk_RNAseq_Analyzer.py"), default_timeout=60)
+    app.session_state["lang_display"] = "English"
+    app.session_state["language_selector"] = "English"
+    app.run()
+    app.button(key="atac_load_counts").click().run()
+    for _name in ("control_0", "control_1", "control_2"):
+        app.text_input(key=f"atac_condition_{_name}").set_value("Control")
+    for _name in ("treated_0", "treated_1", "treated_2"):
+        app.text_input(key=f"atac_condition_{_name}").set_value("Treatment")
+    app.run()
+    app.selectbox(key="atac_normalization").set_value("deseq2_median_of_ratios").run()
+    app.button(key="atac_run_dar").click().run()
+    app.session_state["atac_peak_gene_edges"] = pd.DataFrame()  # what annotation returns when nothing maps
+    app.run()
+    assert not app.exception
+    assert any("No peak was mapped" in w.value for w in app.warning)

@@ -221,6 +221,85 @@ def classify_integration_edges(integrated: pd.DataFrame, thresholds: Mapping[str
     return result
 
 
+_GENE_SUMMARY_COLUMNS = [
+    "gene_key", "gene_symbol", "rna_log2FoldChange", "rna_padj", "rna_padj_is_na", "rna_lfc_is_na",
+    "n_mapped_peaks", "n_opening_peaks", "n_closing_peaks", "n_significant_peaks",
+    "n_atac_padj_na_peaks", "n_atac_lfc_na_peaks", "n_atac_not_tested_peaks", "n_atac_tested_peaks",
+    "accessibility_pattern", "representative_peak_id", "representative_peak_rule",
+    "source_edge_ids", "integration_class"]
+
+
+def _summarize_mapped_genes(integrated: pd.DataFrame) -> pd.DataFrame:
+    """Vectorised per-gene summary of classified edges (one row per gene with >= 1 edge)."""
+    if integrated.empty:
+        return pd.DataFrame(columns=_GENE_SUMMARY_COLUMNS)
+    first = integrated.drop_duplicates("gene_key", keep="first").set_index("gene_key").sort_index()
+    peaks = integrated.drop_duplicates(["gene_key", "peak_id"], keep="first")
+    padj_na = peaks["atac_padj_is_na"].astype(bool)
+    lfc_na = peaks["atac_lfc_is_na"].astype(bool)
+    not_tested = padj_na | lfc_na
+    tested = ~not_tested
+    significant = tested & peaks["atac_significant"].astype(bool)
+    lfc = peaks["atac_log2FoldChange"]
+    counts = pd.DataFrame({
+        "gene_key": peaks["gene_key"].to_numpy(), "n_mapped_peaks": 1,
+        "n_opening_peaks": (significant & lfc.gt(0)).to_numpy(),
+        "n_closing_peaks": (significant & lfc.lt(0)).to_numpy(),
+        "n_significant_peaks": significant.to_numpy(),
+        "n_atac_padj_na_peaks": padj_na.to_numpy(), "n_atac_lfc_na_peaks": lfc_na.to_numpy(),
+        "n_atac_not_tested_peaks": not_tested.to_numpy(), "n_atac_tested_peaks": tested.to_numpy(),
+    }).groupby("gene_key", sort=True).sum().astype("int64").reindex(first.index)
+
+    rna_not = first["rna_padj_is_na"].astype(bool) | first["rna_lfc_is_na"].astype(bool)
+    rna_sig = first["rna_significant"].astype(bool)
+    rna_lfc = first["rna_log2FoldChange"]
+    opening, closing = counts["n_opening_peaks"] > 0, counts["n_closing_peaks"] > 0
+    no_tested = counts["n_atac_tested_peaks"] == 0
+    no_sig = counts["n_significant_peaks"] == 0
+    pattern = np.select([opening & closing, opening, closing],
+                        ["mixed_accessibility", "opening", "closing"], "no_significant_peak")
+    summary_class = np.select(
+        [rna_not & no_tested, rna_not, no_tested, pattern == "mixed_accessibility",
+         no_sig & rna_sig, no_sig, ~rna_sig,
+         (pattern == "opening") & (rna_lfc > 0), (pattern == "closing") & (rna_lfc < 0), pattern == "opening"],
+        ["both_not_tested", "rna_not_tested", "atac_not_tested", "mixed_accessibility",
+         "rna_only_on_mapped_peak", "not_significant", "atac_only",
+         "concordant_activation", "concordant_repression", "discordant_open_down"],
+        "discordant_closed_up")
+
+    # Representative peak: among significant peaks if the gene has any, else among tested peaks.
+    gene_has_sig = significant.groupby(peaks["gene_key"]).transform("any")
+    candidates = peaks.loc[significant | (tested & ~gene_has_sig)].assign(_abs=lfc.abs())
+    candidates = candidates.sort_values(["gene_key", "atac_padj", "_abs", "peak_id"],
+                                        ascending=[True, True, False, True])
+    best = candidates.drop_duplicates("gene_key", keep="first")
+    representative = dict(zip(best["gene_key"], best["peak_id"].astype(str)))
+    edge_ids = integrated.assign(_edge=integrated["edge_id"].astype(str)).groupby("gene_key")["_edge"].agg(
+        lambda values: sorted(set(values)))
+
+    return pd.DataFrame({
+        "gene_key": first.index.to_numpy(),
+        "gene_symbol": first["gene_symbol"].astype(str).to_numpy(),
+        "rna_log2FoldChange": rna_lfc.astype(float).to_numpy(),
+        "rna_padj": first["rna_padj"].astype(float).to_numpy(),
+        "rna_padj_is_na": first["rna_padj_is_na"].astype(bool).to_numpy(),
+        "rna_lfc_is_na": first["rna_lfc_is_na"].astype(bool).to_numpy(),
+        "n_mapped_peaks": counts["n_mapped_peaks"].to_numpy(),
+        "n_opening_peaks": counts["n_opening_peaks"].to_numpy(),
+        "n_closing_peaks": counts["n_closing_peaks"].to_numpy(),
+        "n_significant_peaks": counts["n_significant_peaks"].to_numpy(),
+        "n_atac_padj_na_peaks": counts["n_atac_padj_na_peaks"].to_numpy(),
+        "n_atac_lfc_na_peaks": counts["n_atac_lfc_na_peaks"].to_numpy(),
+        "n_atac_not_tested_peaks": counts["n_atac_not_tested_peaks"].to_numpy(),
+        "n_atac_tested_peaks": counts["n_atac_tested_peaks"].to_numpy(),
+        "accessibility_pattern": pattern,
+        "representative_peak_id": [representative.get(key) for key in first.index],
+        "representative_peak_rule": "smallest_atac_padj_then_largest_abs_lfc",
+        "source_edge_ids": edge_ids.reindex(first.index).tolist(),
+        "integration_class": summary_class,
+    })
+
+
 def summarize_integration_by_gene(integrated: pd.DataFrame, thresholds: Mapping[str, Any]) -> pd.DataFrame:
     """Summarize preserved edges without resolving mixed accessibility by vote."""
     _validate_thresholds(thresholds)
@@ -231,56 +310,7 @@ def summarize_integration_by_gene(integrated: pd.DataFrame, thresholds: Mapping[
     # deep-copy the whole RNA table for every gene.  Work on an attrs-free view.
     integrated = integrated.copy(deep=False)
     integrated.attrs = {}
-    rows: list[dict[str, Any]] = []
-    for gene_key, group in integrated.groupby("gene_key", sort=True):
-        first = group.iloc[0]
-        rna_not = bool(first.rna_padj_is_na or first.rna_lfc_is_na)
-        peak_states = group.drop_duplicates("peak_id").copy()
-        atac_not = peak_states["atac_padj_is_na"].astype(bool) | peak_states["atac_lfc_is_na"].astype(bool)
-        tested = peak_states.loc[~atac_not]
-        significant = tested.loc[tested["atac_significant"].astype(bool)]
-        opening = significant.loc[significant["atac_log2FoldChange"].gt(0)]
-        closing = significant.loc[significant["atac_log2FoldChange"].lt(0)]
-        pattern = "mixed_accessibility" if not opening.empty and not closing.empty else (
-            "opening" if not opening.empty else "closing" if not closing.empty else "no_significant_peak")
-        if rna_not and tested.empty:
-            summary_class = "both_not_tested"
-        elif rna_not:
-            summary_class = "rna_not_tested"
-        elif tested.empty:
-            summary_class = "atac_not_tested"
-        elif pattern == "mixed_accessibility":
-            summary_class = "mixed_accessibility"
-        elif significant.empty:
-            summary_class = "rna_only_on_mapped_peak" if bool(first.rna_significant) else "not_significant"
-        elif not bool(first.rna_significant):
-            summary_class = "atac_only"
-        elif pattern == "opening" and first.rna_log2FoldChange > 0:
-            summary_class = "concordant_activation"
-        elif pattern == "closing" and first.rna_log2FoldChange < 0:
-            summary_class = "concordant_repression"
-        elif pattern == "opening":
-            summary_class = "discordant_open_down"
-        else:
-            summary_class = "discordant_closed_up"
-        representative = significant if not significant.empty else tested
-        representative_id: str | None = None
-        if not representative.empty:
-            representative = representative.assign(_abs=representative["atac_log2FoldChange"].abs())
-            representative = representative.sort_values(["atac_padj", "_abs", "peak_id"], ascending=[True, False, True])
-            representative_id = str(representative.iloc[0]["peak_id"])
-        rows.append({"gene_key": gene_key, "gene_symbol": str(first.gene_symbol),
-                     "rna_log2FoldChange": float(first.rna_log2FoldChange), "rna_padj": float(first.rna_padj),
-                     "rna_padj_is_na": bool(first.rna_padj_is_na), "rna_lfc_is_na": bool(first.rna_lfc_is_na),
-                     "n_mapped_peaks": int(len(peak_states)), "n_opening_peaks": int(len(opening)),
-                     "n_closing_peaks": int(len(closing)), "n_significant_peaks": int(len(significant)),
-                     "n_atac_padj_na_peaks": int(peak_states["atac_padj_is_na"].astype(bool).sum()),
-                     "n_atac_lfc_na_peaks": int(peak_states["atac_lfc_is_na"].astype(bool).sum()),
-                     "n_atac_not_tested_peaks": int(atac_not.sum()), "n_atac_tested_peaks": int((~atac_not).sum()),
-                     "accessibility_pattern": pattern, "representative_peak_id": representative_id,
-                     "representative_peak_rule": "smallest_atac_padj_then_largest_abs_lfc",
-                     "source_edge_ids": sorted(group["edge_id"].astype(str).unique()), "integration_class": summary_class})
-    summary = pd.DataFrame(rows)
+    summary = _summarize_mapped_genes(integrated)
     if isinstance(rna, pd.DataFrame):
         mapped = set(integrated["gene_key"])
         extra: list[dict[str, Any]] = []

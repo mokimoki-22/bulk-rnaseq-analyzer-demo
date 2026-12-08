@@ -36,3 +36,10 @@ def test_unmatched_atac_samples_have_no_guessed_group(monkeypatch):
     app = _app(monkeypatch, None)
     assert all(app.text_input(key=f"atac_condition_{s}").value == "" for s in ("c1", "t1", "c2", "t2"))
     assert any("condition name" in w.value for w in app.warning)
+
+
+def test_changed_atac_condition_for_a_matching_rna_sample_is_flagged(monkeypatch):
+    meta = pd.DataFrame({"condition": ["ctl", "trt", "ctl", "trt"]}, index=["c1", "t1", "c2", "t2"])
+    app = _app(monkeypatch, meta)
+    app.text_input(key="atac_condition_c1").set_value("trt").run()
+    assert any("differs from the RNA assignment" in w.value and "c1" in w.value for w in app.warning)

@@ -924,17 +924,25 @@ def merge_peak_gene_evidence(*edge_tables: pd.DataFrame) -> pd.DataFrame:
     key = ["peak_id", "gene_id"]
     if not set(key + ["mapping_method", "mapping_evidence_type"]).issubset(combined.columns):
         raise ValueError("Edge tables require peak_id, gene_id, mapping_method, and mapping_evidence_type.")
-    rows = []
-    for _, group in combined.groupby(key, sort=False, dropna=False):
-        row = group.iloc[0].to_dict()
-        methods = list(dict.fromkeys(group["mapping_method"].astype(str)))
-        evidence_types = list(dict.fromkeys(group["mapping_evidence_type"].astype(str)))
-        row["mapping_methods"] = methods
-        row["mapping_evidence_types"] = evidence_types
-        row["mapping_method"] = methods[0] if len(methods) == 1 else "multiple"
-        row["edge_id"] = f"edge_{len(rows) + 1}"
-        rows.append(row)
-    return pd.DataFrame(rows)
+    # Vectorised: the first row of each (peak, gene) group is the representative row.
+    # Only groups with more than one row need their method/evidence lists merged.
+    combined["mapping_method"] = combined["mapping_method"].astype(str)
+    combined["mapping_evidence_type"] = combined["mapping_evidence_type"].astype(str)
+    merged = combined.drop_duplicates(key, keep="first").reset_index(drop=True)
+    methods = [[value] for value in merged["mapping_method"]]
+    evidence = [[value] for value in merged["mapping_evidence_type"]]
+    repeated = combined.loc[combined.duplicated(key, keep=False)]
+    if not repeated.empty:
+        position = {pair: index for index, pair in enumerate(zip(merged["peak_id"], merged["gene_id"]))}
+        for pair, group in repeated.groupby(key, sort=False, dropna=False):
+            index = position[pair]
+            methods[index] = list(dict.fromkeys(group["mapping_method"]))
+            evidence[index] = list(dict.fromkeys(group["mapping_evidence_type"]))
+    merged["mapping_methods"] = methods
+    merged["mapping_evidence_types"] = evidence
+    merged["mapping_method"] = [items[0] if len(items) == 1 else "multiple" for items in methods]
+    merged["edge_id"] = [f"edge_{number}" for number in range(1, len(merged) + 1)]
+    return merged
 
 
 def summarize_atac_qc(peaks: pd.DataFrame, edges: pd.DataFrame, settings: Mapping[str, Any]) -> dict[str, Any]:

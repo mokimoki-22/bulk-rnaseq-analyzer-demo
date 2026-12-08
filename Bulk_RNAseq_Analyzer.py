@@ -46,6 +46,9 @@ import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
 from matplotlib.gridspec import GridSpec
+# Prefer a CJK-capable font so Japanese group/contrast names are not drawn as empty boxes.
+plt.rcParams["font.sans-serif"] = ["Yu Gothic", "Meiryo", "MS Gothic", "Hiragino Sans", "Noto Sans CJK JP",
+                                    "IPAexGothic", "DejaVu Sans"]
 
 # Platform check
 is_mac = platform.system() == "Darwin"
@@ -394,6 +397,9 @@ def reset_peak_mapping_results():
                 "atac_applied_user_mapping", "atac_reference_metadata", "p7_reference_bytes", "p7_reference_hash",
                 "p7_reference_id_map"):
         st.session_state[key] = None
+    _report = st.session_state.get("atac_validation_report")
+    if isinstance(_report, dict) and "user_mapping" in _report:
+        st.session_state["atac_validation_report"] = {k: v for k, v in _report.items() if k != "user_mapping"}
     reset_integration_results()
 
 
@@ -1194,6 +1200,16 @@ def plot_gsea_dot_plotly(df, title, template='plotly_white', font="sans-serif", 
     fig.update_layout(yaxis={'categoryorder':'total ascending', 'title': ''}, font=dict(family=font, size=font_size))
     return fig
 
+def build_analysis_notebook():
+    """Markdown notebook of the analysis log, or None when nothing was logged."""
+    if not st.session_state["analysis_log"]:
+        return None
+    nb_md = "# Analysis Notebook\n\n"
+    for entry in st.session_state["analysis_log"]:
+        nb_md += f"### [{entry['time']}] {entry['action']}\n{entry['details']}\n\n"
+    return nb_md
+
+
 def collect_all_results():
     """Collect existing result files plus one shared provenance document."""
     files = {}
@@ -1236,11 +1252,9 @@ def collect_all_results():
     if st.session_state.get("ciber_results") is not None:
         files["3.1_Immune_Deconvolution.csv"] = st.session_state["ciber_results"].to_csv()
         
-    if st.session_state["analysis_log"]:
-        nb_md = "# Analysis Notebook\n\n"
-        for entry in st.session_state["analysis_log"]:
-            nb_md += f"### [{entry['time']}] {entry['action']}\n{entry['details']}\n\n"
-        files["Analysis_Notebook.md"] = nb_md
+    _notebook = build_analysis_notebook()
+    if _notebook is not None:
+        files["Analysis_Notebook.md"] = _notebook
     if st.session_state["deg_results"] is not None:
         matrix, rna_counts = brim_provenance.describe_rna_data(
             files["0.1_Raw_Counts.csv"], st.session_state["deg_results"],
@@ -1785,7 +1799,7 @@ def _atac_plot_caption(results, thresholds, unit, lang):
     if thresholds is None:
         threshold_text = "thresholds unavailable"
     else:
-        threshold_text = f"padj ≤ {thresholds.get('padj')} and |log2FC| ≥ {thresholds.get('log2FoldChange')}"
+        threshold_text = f"padj < {thresholds.get('padj')} and |log2FC| ≥ {thresholds.get('log2FoldChange')}"
     return ui(f"{threshold_text}; n={len(results)}; unit: {unit}.", lang,
               f"{threshold_text}; n={len(results)}; 解析単位: {unit}。")
 
@@ -1862,6 +1876,7 @@ def _render_atac_results(lang):
     metrics[2].metric(ui("Not tested", lang, "未検定"), not_tested)
     metrics[3].metric(ui("Mapped peaks", lang, "対応付け済みpeak"),
                       0 if st.session_state.get("atac_peak_gene_edges") is None
+                      or "peak_id" not in st.session_state["atac_peak_gene_edges"]
                       else st.session_state["atac_peak_gene_edges"]["peak_id"].nunique())
     plot_data = results.copy()
     plot_data["minus_log10_padj"] = -np.log10(plot_data["padj"].clip(lower=np.finfo(float).tiny))
@@ -1879,7 +1894,12 @@ def _render_atac_results(lang):
         file_name="BRIM_ATAC_DAR_results.csv", mime="text/csv", key="atac_download_dar",
     )
     edges = st.session_state.get("atac_peak_gene_edges")
-    if edges is not None:
+    if edges is not None and edges.empty:
+        st.warning(ui("No peak was mapped to any gene with the current annotation settings "
+                      "(check the species/genome build, the distance limit, or provide a peak-gene mapping file).", lang,
+                      "現在のアノテーション設定では、どのpeakも遺伝子に対応付けられませんでした"
+                      "（種・ゲノムビルド、距離の上限、またはpeak–gene対応ファイルを確認してください）。"))
+    elif edges is not None:
         st.subheader(ui("Peak–gene annotation", lang, "peak–geneアノテーション"))
         st.dataframe(edges, use_container_width=True)
         st.download_button(
@@ -2015,6 +2035,9 @@ def _render_atac_annotation_controls(lang):
                     st.session_state["atac_validation_report"] = report
                 else:
                     st.session_state["atac_applied_user_mapping"] = None
+                    _report = st.session_state.get("atac_validation_report")
+                    if isinstance(_report, dict) and "user_mapping" in _report:
+                        st.session_state["atac_validation_report"] = {k: v for k, v in _report.items() if k != "user_mapping"}
                 if st.session_state.get("p7_id_mode", False):
                     st.session_state["atac_results"] = standardized
                 st.success(ui("Peak annotation completed.", lang, "peakアノテーションが完了しました。"))
@@ -2070,6 +2093,13 @@ def _render_atac_count_matrix_controls(uploaded_file, separator, lang):
     if not all(assignments.values()):
         st.warning(ui("Every sample needs a condition name.", lang, "すべてのサンプルに群名が必要です。"))
         return
+    _mismatched = [sample for sample in sample_columns
+                   if sample in _rna_conditions and assignments[sample] != _rna_conditions[sample]]
+    if _mismatched:
+        st.warning(ui("ATAC condition differs from the RNA assignment for samples with the same name: {samples}. "
+                      "Make sure this is intended.", lang,
+                      "同じ名前のサンプルで、ATACの群がRNAの割り当てと異なります: {samples}。意図したものか確認してください。",
+                      samples=", ".join(_mismatched[:8]) + (" ..." if len(_mismatched) > 8 else "")))
     metadata = pd.DataFrame({"condition": pd.Series(assignments)})
     st.session_state["atac_metadata"] = metadata
     conditions = list(dict.fromkeys(metadata["condition"]))
@@ -2899,6 +2929,11 @@ def _render_integration_ui(lang):
     """Render the Phase 4 Level 1, Phase 5 Level 2 and Phase 6 Level 3 integration controls and results."""
     if st.session_state.get("p7_id_mode", False) and (not p7_reference_current() or st.session_state.get("atac_peak_gene_edges") is None):
         return
+    _edges_now = st.session_state.get("atac_peak_gene_edges")
+    if _edges_now is None or _edges_now.empty:
+        st.info(ui("Integration needs peak–gene edges. Annotate peaks first (at least one peak must map to a gene).", lang,
+                   "統合解析にはpeak–gene対応が必要です。先にpeakをアノテーションしてください（少なくとも1つのpeakが遺伝子に対応する必要があります）。"))
+        return
     st.header(ui("RNA–ATAC integration (Level 1)", lang, "RNA–ATAC統合解析（レベル1）"))
     st.caption(ui(
         "Compare expression and accessibility evidence. This view does not establish causation.", lang,
@@ -2992,10 +3027,10 @@ def _render_integration_ui(lang):
                                   "部分比較の結果と条件をダウンロード（ZIP）"), partial_zip.getvalue(),
                                "partial_comparison.zip", "application/zip", key="p7_download_partial")
     st.caption(ui(
-        "Thresholds — RNA: padj ≤ {rp:.3g}, |log2FC| ≥ {rl:.3g}; ATAC: padj ≤ {ap:.3g}, |log2FC| ≥ {al:.3g}.".format(
+        "Thresholds — RNA: padj < {rp:.3g}, |log2FC| ≥ {rl:.3g}; ATAC: padj < {ap:.3g}, |log2FC| ≥ {al:.3g}.".format(
             rp=thresholds["rna_padj"], rl=thresholds["rna_lfc"], ap=thresholds["atac_padj"], al=thresholds["atac_lfc"]
         ), lang,
-        "閾値 — RNA: padj ≤ {rp:.3g}, |log2FC| ≥ {rl:.3g}; ATAC: padj ≤ {ap:.3g}, |log2FC| ≥ {al:.3g}。".format(
+        "閾値 — RNA: padj < {rp:.3g}, |log2FC| ≥ {rl:.3g}; ATAC: padj < {ap:.3g}, |log2FC| ≥ {al:.3g}。".format(
             rp=thresholds["rna_padj"], rl=thresholds["rna_lfc"], ap=thresholds["atac_padj"], al=thresholds["atac_lfc"]
         ),
     ))
@@ -3176,7 +3211,7 @@ with tab_upload:
   <div style='font-size:64px; margin-bottom:20px; text-align:left;'>🔬</div>
   <div style='font-weight:800; font-size:32px; color:#111827; margin-bottom:12px; text-align:left;'>Single Study</div>
   <div style='font-size:18px; color:#6B7280; line-height:1.6; margin-bottom:24px; text-align:left;'>
-    1つの実験データを群間比較する
+    {ui("Compare groups within a single experiment", lang, "1つの実験データを群間比較する")}
   </div>
 </div>
 """, unsafe_allow_html=True)
@@ -3193,7 +3228,7 @@ with tab_upload:
   <div style='font-size:64px; margin-bottom:20px; text-align:left;'>📚</div>
   <div style='font-weight:800; font-size:32px; color:#111827; margin-bottom:12px; text-align:left;'>Multi Study</div>
   <div style='font-size:18px; color:#6B7280; line-height:1.6; margin-bottom:24px; text-align:left;'>
-    複数の実験を統合して比較する
+    {ui("Integrate and compare multiple experiments", lang, "複数の実験を統合して比較する")}
   </div>
 </div>
 """, unsafe_allow_html=True)
@@ -3364,7 +3399,7 @@ with tab_upload:
                 st.rerun()
 
             st.divider()
-            uploaded_counts = st.file_uploader(t("count_matrix", lang), type=["csv", "tsv", "txt"])
+            uploaded_counts = st.file_uploader(t("count_matrix", lang), type=["csv", "tsv", "txt"], key="upload_counts_file")
             if uploaded_counts and st.session_state.get("p7_id_mode", False):
                 import hashlib
                 from p7_rna_ids import validate_mouse_gene_ids
@@ -3415,9 +3450,9 @@ with tab_upload:
                         st.success(ui("RNA gene IDs retained without online conversion.", lang,
                                       "オンライン変換をせず、RNAの遺伝子IDを保持して読み込みました。"))
             elif uploaded_counts:
-                sp_sel = st.selectbox(t("species", lang), list(SPECIES_MAP.keys()))
+                sp_sel = st.selectbox(t("species", lang), list(SPECIES_MAP.keys()), key="species_sel")
                 _selected_species = SPECIES_MAP[sp_sel]
-                id_mode_sel = st.radio(t("gene_id_mode", lang), [t("gene_symbol_opt", lang), t("gene_ids_opt", lang)])
+                id_mode_sel = st.radio(t("gene_id_mode", lang), [t("gene_symbol_opt", lang), t("gene_ids_opt", lang)], key="gene_id_mode_sel")
                 if id_mode_sel == t("gene_ids_opt", lang):
                     st.info(ui("Loading sends gene IDs to mygene.info for symbol mapping.", lang,
                                "読み込み時に遺伝子IDを mygene.info へ送信してsymbolに変換します。"))
@@ -3501,6 +3536,14 @@ with tab_upload:
                     st.session_state["conditions"] = []
                     st.error(ui("Group names must be unique.", lang))
                     st.stop()
+                # Renaming a group must carry its samples along; otherwise the selectboxes fall back to group 1.
+                _previous_gnames = st.session_state.get("_previous_group_names")
+                if _previous_gnames and len(_previous_gnames) == len(gnames):
+                    _renamed = {old: new for old, new in zip(_previous_gnames, gnames) if old != new and old not in gnames}
+                    for _sample in df.columns:
+                        if st.session_state.get(f"gs_{_sample}") in _renamed:
+                            st.session_state[f"gs_{_sample}"] = _renamed[st.session_state[f"gs_{_sample}"]]
+                st.session_state["_previous_group_names"] = list(gnames)
                 sample_map = {s: st.selectbox(ui("Assign {sample}", lang, sample=s), gnames, key=f"gs_{s}") for s in df.columns}
                 _new_metadata = pd.DataFrame.from_dict(
                     sample_map, orient="index", columns=["condition"]
@@ -3685,7 +3728,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                 with qct1:
                     lib_size = qc_df.sum(axis=0).reset_index()
                     lib_size.columns = ["Sample", "Total Reads"]
-                    log_scale = st.checkbox(ui("Log scale (Library Size)", lang), value=False)
+                    log_scale = st.checkbox(ui("Log scale (Library Size)", lang), value=False, key="qc_log_scale")
                     fig_lib = px.bar(lib_size, x="Sample", y="Total Reads", title="Library Size per Sample",
                                      template=plotly_template, color="Sample")
                     if log_scale:
@@ -4145,8 +4188,8 @@ with tab_deg:
                 if len(_conds_in_study) < 2:
                     st.warning("⚠️ " + (ui('This study has only one group. Please select another study.', lang, 'このStudyには群が1つしかありません。別のStudyを選んでください。')))
             else:
-                ref = st.selectbox(t("ref_group", lang), conds, on_change=reset_selected_rna_contrast)
-                test = st.selectbox(t("test_group", lang), [c for c in conds if c != ref], on_change=reset_selected_rna_contrast)
+                ref = st.selectbox(t("ref_group", lang), conds, key="deg_ref_single", on_change=reset_selected_rna_contrast)
+                test = st.selectbox(t("test_group", lang), [c for c in conds if c != ref], key="deg_test_single", on_change=reset_selected_rna_contrast)
             
             max_cores = multiprocessing.cpu_count()
             if max_cores <= 1:
@@ -4155,7 +4198,7 @@ with tab_deg:
             else:
                 n_cores = st.slider(
                     ui("Number of CPU cores (Parallel Processing)", lang),
-                    1, max_cores, min(4, max_cores),
+                    1, max_cores, min(4, max_cores), key="deg_n_cpus",
                     help=ui("Multiple CPU cores can accelerate PyDESeq2 analysis.", lang),
                 )
             st.session_state["n_cores"] = n_cores
@@ -4401,7 +4444,7 @@ with tab_deg:
             st.divider()
             st.subheader(t("venn_title", lang))
             others = [c for c in st.session_state["conditions"] if c != ref]
-            v_sel = st.multiselect(t("venn_groups_sel", lang), others, default=others[:2])
+            v_sel = st.multiselect(t("venn_groups_sel", lang), others, default=others[:2], key="venn_groups_sel_ms")
 
             # 方向フィルター（UP/DOWN/Both）
             _venn_dir_ids = ["up", "down", "both"]
@@ -4421,7 +4464,7 @@ with tab_deg:
                     ui("Selecting 'Both' includes genes that are UP in one group and DOWN in another as shared DEGs. For KEGG/GO analysis, it is recommended to separate UP and DOWN genes.", lang, '「両方」を選ぶと、UPとDOWNが逆の遺伝子も共通DEGとして扱われます。KEGGやGO解析に使う場合はUP・DOWNを分けることを推奨します。')
                 )
             )
-            plot_type_venn = st.radio(ui("Plot type", lang), ["Venn", "UpSet"], horizontal=True)
+            plot_type_venn = st.radio(ui("Plot type", lang), ["Venn", "UpSet"], horizontal=True, key="venn_plot_type")
 
             if st.session_state.get("upload_mode") == "multi":
                 if st.session_state.get("batch_deg_results"):
@@ -4800,17 +4843,18 @@ Identifies genes whose response to treatment is modulated by another variable (e
                     except (ValueError, TypeError):
                         _ia_var_is_numeric_default = False
 
-                    _ia_var_type_opts = (
+                    _ia_var_type_labels = dict(zip(
+                        ("numeric", "categorical"),
                         ui(['Continuous (numeric)', 'Categorical (factor)'], lang, ['連続変数（numeric）', 'カテゴリ変数（factor）'])
-                    )
+                    ))
                     _ia_var_type = st.radio(
                         ui('Variable type', lang, '変数タイプ'),
-                        _ia_var_type_opts,
+                        ["numeric", "categorical"], format_func=_ia_var_type_labels.get,
                         index=0 if _ia_var_is_numeric_default else 1,
                         horizontal=True,
                         key="ia_var_type"
                     )
-                    _ia_use_numeric = _ia_var_type == _ia_var_type_opts[0]
+                    _ia_use_numeric = _ia_var_type == "numeric"
 
                     # カテゴリ変数の場合のみ参照水準選択UIを表示
                     if not _ia_use_numeric:
@@ -5823,11 +5867,11 @@ with tab_network:
                 with k_c1:
                     top_n_k = st.slider(t("top_n_paths", lang), 5, 50, 10, key="k_top_n")
                 with k_c2:
-                    pt_k = st.selectbox(t("plot_type", lang), [t("bar_plot", lang), t("dot_plot", lang)], key="k_pt")
+                    pt_k = st.selectbox(t("plot_type", lang), ["bar", "dot"], format_func=lambda _i: t("bar_plot" if _i == "bar" else "dot_plot", lang), key="k_pt")
                 
                 df = st.session_state["enr_kegg"].head(top_n_k)
                 _direction_k_label = _gene_set_filter_labels[direction_k]
-                if pt_k == t("bar_plot", lang):
+                if pt_k == "bar":
                     fig = px.bar(df, x='Combined Score', y='Term', orientation='h', title=f"Top {top_n_k} KEGG ({_direction_k_label})",
                                  color='Adjusted P-value', color_continuous_scale=st.session_state.get("enr_cmap", "Viridis_r"), template=plotly_template)
                     fig.update_layout(yaxis={'categoryorder':'total ascending', 'title': ''}, font=dict(family=sel_font, size=fig_font_sz))
@@ -5909,11 +5953,11 @@ with tab_network:
                 with g_c1:
                     top_n_g = st.slider(t("top_n_terms", lang), 5, 50, 10, key="g_top_n")
                 with g_c2:
-                    pt_g = st.selectbox(t("plot_type", lang), [t("bar_plot", lang), t("dot_plot", lang)], key="g_pt")
+                    pt_g = st.selectbox(t("plot_type", lang), ["bar", "dot"], format_func=lambda _i: t("bar_plot" if _i == "bar" else "dot_plot", lang), key="g_pt")
                 
                 df = st.session_state["enr_go"].head(top_n_g)
                 _direction_g_label = _gene_set_filter_labels[direction_g]
-                if pt_g == t("bar_plot", lang):
+                if pt_g == "bar":
                     fig = px.bar(df, x='Combined Score', y='Term', orientation='h', title=f"Top {top_n_g} GO ({_direction_g_label})",
                                  color='Adjusted P-value', color_continuous_scale=st.session_state.get("enr_cmap", "Viridis_r"), template=plotly_template)
                     fig.update_layout(yaxis={'categoryorder':'total ascending', 'title': ''}, font=dict(family=sel_font, size=fig_font_sz))
@@ -5988,10 +6032,10 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
                 with gs_c1:
                     top_n_gs = st.slider(t("top_n_paths", lang), 5, 50, 10, key="gs_top_n")
                 with gs_c2:
-                    pt_gs = st.selectbox(t("plot_type", lang), [t("bar_plot", lang), t("dot_plot", lang)], key="gs_pt")
+                    pt_gs = st.selectbox(t("plot_type", lang), ["bar", "dot"], format_func=lambda _i: t("bar_plot" if _i == "bar" else "dot_plot", lang), key="gs_pt")
                 
                 df = st.session_state["gsea_results"].head(top_n_gs)
-                if pt_gs == t("bar_plot", lang):
+                if pt_gs == "bar":
                     fig = plot_gsea_bar_plotly(df, f"Top {top_n_gs} GSEA Pathways (Bar)", plotly_template, sel_font, fig_font_sz)
                 else:
                     fig = plot_gsea_dot_plotly(df, f"Top {top_n_gs} GSEA Pathways (Dot)", plotly_template, sel_font, fig_font_sz)
@@ -6016,7 +6060,7 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
             }
             string_flavor = st.radio(
                 ui("Network Flavor", lang), _string_flavor_ids,
-                format_func=_string_flavor_labels.get, horizontal=True,
+                format_func=_string_flavor_labels.get, horizontal=True, key="network_flavor_radio",
                 help=ui("Confidence uses line width; Evidence colors links by evidence type.", lang)
             )
             with st.expander(ui("About STRING network", lang), expanded=False):
@@ -6862,9 +6906,9 @@ with tab_info:
             with st.expander(f"[{entry['time']}] {entry['action']}", expanded=True):
                 st.markdown(entry["details"].replace("\n", "  \n"))
         
-        all_res = collect_all_results()
-        if "Analysis_Notebook.md" in all_res:
-            st.download_button(t("dl_notebook", lang), all_res["Analysis_Notebook.md"], "Analysis_Notebook.md")
+        _notebook_md = build_analysis_notebook()  # the Info tab needs only the log, not the whole ZIP
+        if _notebook_md is not None:
+            st.download_button(t("dl_notebook", lang), _notebook_md, "Analysis_Notebook.md")
 
     # ─── References ─────────────────────────────────────────────
     st.divider()
