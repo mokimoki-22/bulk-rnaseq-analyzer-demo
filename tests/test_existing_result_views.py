@@ -163,3 +163,14 @@ def test_interaction_run_preserves_na_flags_and_renders_results(monkeypatch):
     assert result["lfc_is_na"].tolist() == [True, False]
     assert result.loc["Gene_1", "padj"] == 1.0
     assert result.loc["Gene_1", "log2FoldChange"] == 0.0
+
+
+def test_deg_results_show_low_count_wald_caution_in_both_languages():
+    english = result_app(flagged_results())
+    english.run()
+    assert not english.exception
+    assert any("lower bound to the expected count" in caption.value for caption in english.caption)
+    japanese = result_app(flagged_results(), language="日本語")
+    japanese.run()
+    assert not japanese.exception
+    assert any("下限処理" in caption.value for caption in japanese.caption)

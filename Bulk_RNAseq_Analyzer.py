@@ -4122,6 +4122,8 @@ with tab_deg:
                 st.success(ui("Contrast: {contrast}", lang, contrast=st.session_state['last_contrast']))
                 for warning in res.attrs.get("warnings", []):
                     st.warning(warning)
+                st.caption(ui("Note: for genes with very low counts, PyDESeq2 (used here) may report somewhat larger standard errors and p-values than R DESeq2 because it does not apply a lower bound to the expected count in the Wald test. Treat results for very low-count genes with caution.", lang,
+                              "注意: カウントが非常に少ない遺伝子では、ここで使うPyDESeq2はWald検定で期待カウントの下限処理を行わないため、R版DESeq2より標準誤差とp値がやや大きく出ることがあります。極端に低カウントの遺伝子の結果は慎重に解釈してください。"))
                 up = ((res["padj"] < padj_t) & (res["log2FoldChange"] > lfc_t)).sum()
                 dn = ((res["padj"] < padj_t) & (res["log2FoldChange"] < -lfc_t)).sum()
                 st.metric(ui("Up", lang), up); st.metric(ui("Down", lang), dn)
