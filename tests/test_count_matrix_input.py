@@ -63,3 +63,15 @@ def test_gene_length_reader_accepts_header_or_not_and_rejects_garbage():
         read(io.BytesIO("遺伝子,長さ\nあ,1\n".encode("cp932")), ",")
     lengths = ns["prepare_gene_lengths"](pd.Series([100, 200], index=["g1", " g2"]))
     assert list(lengths.index) == ["g1", "g2"]
+
+
+def test_numeric_looking_gene_ids_are_kept_exactly_as_written():
+    # pandas used to turn an all-numeric first column into int64/float64: "0010" -> 10, "1E3" -> 1000.0
+    counts = _load("gene,a,b\n0010,10,20\n2,11,21\n1E3,12,22\n1.0,13,23\n")
+    assert list(counts.index) == ["0010", "2", "1E3", "1.0"]
+    assert all(isinstance(name, str) for name in counts.index)
+
+
+def test_a_blank_gene_name_is_still_rejected():
+    with pytest.raises(ValueError, match="empty"):
+        _load("gene,a,b\n,10,20\ng2,11,21\n")

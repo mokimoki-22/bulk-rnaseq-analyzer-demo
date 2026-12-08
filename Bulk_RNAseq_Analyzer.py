@@ -807,7 +807,8 @@ def read_count_sample_names(file_obj, sep):
 def read_count_matrix_file(file_obj, sep):
     """Read a count file while preserving detection of duplicate sample headers."""
     names = read_count_sample_names(file_obj, sep)
-    frame = pd.read_csv(file_obj, sep=sep, index_col=0)
+    # Gene identifiers are read as text exactly as written: '0010', '1E3' or '1.0' must not become numbers.
+    frame = pd.read_csv(file_obj, sep=sep, index_col=0, converters={0: str})
     file_obj.seek(0)
     # A data row with more fields than the header makes pandas shift the columns
     # (the gene column would silently become a "sample").  Reject that shape.
@@ -851,7 +852,7 @@ def read_gene_length_frame(file_obj, sep):
         has_header = False
     except (ValueError, TypeError):
         has_header = True
-    frame = pd.read_csv(file_obj, sep=sep, index_col=0, header=0 if has_header else None)
+    frame = pd.read_csv(file_obj, sep=sep, index_col=0, header=0 if has_header else None, converters={0: str})
     file_obj.seek(0)
     return frame
 
@@ -1083,8 +1084,8 @@ def plot_volcano_plotly(df, padj_th, lfc_th, up_c, down_c, template='plotly_whit
     df_plot = _drop_untested_rows(df, ("padj_is_na", "lfc_is_na")).copy()
     df_plot['-log10(padj)'] = -np.log10(df_plot['padj'].replace(0, 1e-300))
     df_plot['Status'] = 'NS'
-    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] >= lfc_th), 'Status'] = 'Up'
-    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] <= -lfc_th), 'Status'] = 'Down'
+    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] >= lfc_th) & (df_plot['log2FoldChange'] > 0), 'Status'] = 'Up'
+    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] <= -lfc_th) & (df_plot['log2FoldChange'] < 0), 'Status'] = 'Down'
     df_plot = df_plot.reset_index()
     gene_col = df_plot.columns[0]
     fig = px.scatter(df_plot, x='log2FoldChange', y='-log10(padj)', color='Status', 
@@ -1111,8 +1112,8 @@ def plot_ma_plotly(df, padj_th, lfc_th=1.0, up_c="#E64B35", down_c="#4DBBD5", te
     df_plot = _drop_untested_rows(df, ("lfc_is_na",)).copy().reset_index()
     gene_col = df_plot.columns[0]
     df_plot['Status'] = 'NS'
-    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] >= lfc_th), 'Status'] = 'Up'
-    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] <= -lfc_th), 'Status'] = 'Down'
+    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] >= lfc_th) & (df_plot['log2FoldChange'] > 0), 'Status'] = 'Up'
+    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] <= -lfc_th) & (df_plot['log2FoldChange'] < 0), 'Status'] = 'Down'
     fig = px.scatter(df_plot, x='baseMean', y='log2FoldChange', color='Status', 
                      hover_name=gene_col, log_x=True,
                      color_discrete_map={'Up': up_c, 'Down': down_c, 'NS': '#7f8c8d'}, 
@@ -1340,7 +1341,10 @@ def collect_all_results():
         settings["atac"] = {
             "coordinate_system": report.get("coordinate_system"),
             "column_mapping": report.get("column_map"),
-            "transform_log": report.get("transforms", []),
+            # Upload-time transforms plus those applied when peaks were annotated (e.g. chromosome renaming).
+            "transform_log": list(report.get("transforms", [])) + [
+                record for record in atac_results.attrs.get("transforms", [])
+                if record not in report.get("transforms", [])],
             "thresholds": report.get("thresholds"),
             "normalization": atac_results.attrs.get("normalization"),
             "prefilter": atac_results.attrs.get("prefilter"),
@@ -1610,7 +1614,7 @@ if st.session_state.get("upload_mode") is not None:
         if "padj_t" not in st.session_state: st.session_state["padj_t"] = 0.05
         lfc_t  = st.slider(t("logfc_threshold", lang), 0.0, 5.0,   st.session_state["lfc_t"],  0.25, key="sb_lfc_t")
         st.caption("LFC threshold: " + (ui('Absolute log2FoldChange threshold. 1.0 = 2-fold, 2.0 = 4-fold change. Start with 1.0 if unsure.', lang, 'log2FoldChange の絶対値の閾値です。1.0 = 2倍変動、2.0 = 4倍変動に相当します。迷ったら 1.0 から始めてください。')))
-        padj_t = st.slider(t("pval_threshold",  lang), 0.001, 0.1, st.session_state["padj_t"], 0.005, key="sb_padj_t")
+        padj_t = st.slider(t("pval_threshold",  lang), 0.001, 0.1, st.session_state["padj_t"], 0.001, key="sb_padj_t", format="%.3f")
         st.caption("padj threshold: " + (ui('Adjusted p-value threshold. 0.05 (5%) is standard. Try 0.1 if too few DEGs are found.', lang, '多重検定補正済みp値の閾値です。0.05（5%）が一般的です。DEGが少なすぎる場合は 0.1 に緩めてみてください。')))
         st.session_state["lfc_t"]  = lfc_t
         st.session_state["padj_t"] = padj_t
@@ -1878,7 +1882,10 @@ def _render_atac_results(lang):
     for warning in warnings:
         st.warning(warning)
     significant = int(results["is_significant"].sum())
-    not_tested = int(results["padj_is_na"].astype(bool).sum())
+    not_tested_mask = results["padj_is_na"].astype(bool)
+    if "lfc_is_na" in results:
+        not_tested_mask = not_tested_mask | results["lfc_is_na"].astype(bool)
+    not_tested = int(not_tested_mask.sum())
     metrics = st.columns(4)
     metrics[0].metric(ui("Peaks", lang, "peak数"), len(results))
     metrics[1].metric(ui("Significant", lang, "有意"), significant)
@@ -3227,6 +3234,9 @@ with tab_upload:
             if st.button(ui("→ Start with a Single Study", lang),
                          key="mode_single", use_container_width=True,
                          type="primary" if _single_active else "secondary"):
+                if st.session_state.get("upload_mode") not in (None, "single"):
+                    reset_data_results()
+                    st.session_state["qc_filtered_df"] = None
                 st.session_state["upload_mode"] = "single"
                 st.rerun()
 
@@ -3245,6 +3255,9 @@ with tab_upload:
                          key="mode_multi", use_container_width=True,
                          disabled=st.session_state.get("p7_id_mode", False),
                          type="primary" if _multi_active else "secondary"):
+                if st.session_state.get("upload_mode") not in (None, "multi"):
+                    reset_data_results()
+                    st.session_state["qc_filtered_df"] = None
                 st.session_state["upload_mode"] = "multi"
                 st.rerun()
 
@@ -3536,11 +3549,13 @@ with tab_upload:
                     for i in range(ng)
                 ]
                 if any(not group for group in gnames):
+                    reset_data_results()      # results derived from the previous group names must not survive the detour
                     st.session_state["metadata"] = None
                     st.session_state["conditions"] = []
                     st.error(ui("Group names must not be empty.", lang))
                     st.stop()
                 if len(set(gnames)) != len(gnames):
+                    reset_data_results()
                     st.session_state["metadata"] = None
                     st.session_state["conditions"] = []
                     st.error(ui("Group names must be unique.", lang))
@@ -4172,7 +4187,7 @@ with tab_deg:
             _n_sig_degs = 0
             if _deg_res_ctrl is not None:
                 # BUG FIX: バグ① & バグ⑨ / A-1
-                _n_sig_degs = (((_deg_res_ctrl["padj"].fillna(1.0) < padj_t) & (_deg_res_ctrl["log2FoldChange"].fillna(0.0).abs() >= lfc_t))).sum()
+                _n_sig_degs = (((_deg_res_ctrl["padj"].fillna(1.0) < padj_t) & ((_deg_res_ctrl["log2FoldChange"].fillna(0.0).abs() >= lfc_t) & (_deg_res_ctrl["log2FoldChange"].fillna(0.0).abs() > 0)))).sum()
             _n_studies = len(st.session_state.get("multi_study_names", []))
 
             conds = st.session_state["conditions"]
@@ -4193,7 +4208,7 @@ with tab_deg:
                 _study_sel = st.selectbox(
                     ui('Select Study', lang, 'Study を選択 / Select Study'),
                     list(_study_cond_map.keys()),
-                    key="deg_study_sel"
+                    key="deg_study_sel", on_change=reset_selected_rna_contrast
                 )
                 _conds_in_study = _study_cond_map[_study_sel]
                 ref = st.selectbox(t("ref_group", lang), _conds_in_study, key="deg_ref_multi", on_change=reset_selected_rna_contrast)
@@ -4266,8 +4281,8 @@ with tab_deg:
                     st.warning(warning)
                 st.caption(ui("Note: for genes with very low counts, PyDESeq2 (used here) may report somewhat larger standard errors and p-values than R DESeq2 because it does not apply a lower bound to the expected count in the Wald test. In addition, its dispersion trend fit differs slightly from R DESeq2 and can give dispersions a few percent lower, which may shift the log2 fold change of very low-count genes slightly. Treat results for very low-count genes with caution.", lang,
                               "注意: カウントが非常に少ない遺伝子では、ここで使うPyDESeq2はWald検定で期待カウントの下限処理を行わないため、R版DESeq2より標準誤差とp値がやや大きく出ることがあります。また、ばらつきの傾向線の当てはめがR版DESeq2と少し異なり、ばらつきが数%低く出ることがあるため、極端に低カウントの遺伝子のlog2FCがわずかに変わる場合があります。極端に低カウントの遺伝子の結果は慎重に解釈してください。"))
-                up = ((res["padj"] < padj_t) & (res["log2FoldChange"] >= lfc_t)).sum()
-                dn = ((res["padj"] < padj_t) & (res["log2FoldChange"] <= -lfc_t)).sum()
+                up = ((res["padj"] < padj_t) & ((res["log2FoldChange"] >= lfc_t) & (res["log2FoldChange"] > 0))).sum()
+                dn = ((res["padj"] < padj_t) & ((res["log2FoldChange"] <= -lfc_t) & (res["log2FoldChange"] < 0))).sum()
                 st.metric(ui("Up", lang), up); st.metric(ui("Down", lang), dn)
                 st.dataframe(
                     res.head(100),
@@ -4346,8 +4361,8 @@ with tab_deg:
                                     st.session_state["metadata"]["condition"].isin([_br, _bt]), "batch"
                                 ].dropna().unique().tolist() if "batch" in st.session_state["metadata"].columns else []
                                 _batch_provenance[_contrast_key] = _contrast_studies[0] if len(_contrast_studies) == 1 else None
-                                _up = ((_res_batch["padj"] < padj_t) & (_res_batch["log2FoldChange"] >= lfc_t)).sum()
-                                _dn = ((_res_batch["padj"] < padj_t) & (_res_batch["log2FoldChange"] <= -lfc_t)).sum()
+                                _up = ((_res_batch["padj"] < padj_t) & ((_res_batch["log2FoldChange"] >= lfc_t) & (_res_batch["log2FoldChange"] > 0))).sum()
+                                _dn = ((_res_batch["padj"] < padj_t) & ((_res_batch["log2FoldChange"] <= -lfc_t) & (_res_batch["log2FoldChange"] < 0))).sum()
                                 st.write(f"✅ {_bt} vs {_br}: Up={_up}, Down={_dn}")
                                 log_analysis("Batch DEG", f"Contrast: {_bt} vs {_br}, Up: {_up}, Down: {_dn}")
                             except Exception as _be:
@@ -4416,11 +4431,11 @@ with tab_deg:
                             for _cn, _rd in st.session_state["batch_deg_results"].items():
                                 _rd_clean = _rd.dropna(subset=["padj", "log2FoldChange"])
                                 if _upset_dir == "up":
-                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & (_rd_clean["log2FoldChange"] >= lfc_t)].index)
+                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & ((_rd_clean["log2FoldChange"] >= lfc_t) & (_rd_clean["log2FoldChange"] > 0))].index)
                                 elif _upset_dir == "down":
-                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & (_rd_clean["log2FoldChange"] <= -lfc_t)].index)
+                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & ((_rd_clean["log2FoldChange"] <= -lfc_t) & (_rd_clean["log2FoldChange"] < 0))].index)
                                 else:  # Both
-                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & (_rd_clean["log2FoldChange"].abs() >= lfc_t)].index)
+                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & ((_rd_clean["log2FoldChange"].abs() >= lfc_t) & (_rd_clean["log2FoldChange"].abs() > 0))].index)
                                 _upset_sets[_cn] = _genes
                             
                             # BUG FIX: バグ③
@@ -4512,17 +4527,17 @@ with tab_deg:
                                 if _venn_dir == "up":
                                     _venn_genes = set(_res_vs[
                                         (_res_vs["padj"] < padj_t) &
-                                        (_res_vs["log2FoldChange"] >= lfc_t)
+                                        ((_res_vs["log2FoldChange"] >= lfc_t) & (_res_vs["log2FoldChange"] > 0))
                                     ].index)
                                 elif _venn_dir == "down":
                                     _venn_genes = set(_res_vs[
                                         (_res_vs["padj"] < padj_t) &
-                                        (_res_vs["log2FoldChange"] <= -lfc_t)
+                                        ((_res_vs["log2FoldChange"] <= -lfc_t) & (_res_vs["log2FoldChange"] < 0))
                                     ].index)
                                 else:
                                     _venn_genes = set(_res_vs[
                                         (_res_vs["padj"] < padj_t) &
-                                        (_res_vs["log2FoldChange"].abs() >= lfc_t)
+                                        ((_res_vs["log2FoldChange"].abs() >= lfc_t) & (_res_vs["log2FoldChange"].abs() > 0))
                                     ].index)
                                 _deg_sets_new[_g] = _venn_genes
                             else:
@@ -4545,17 +4560,17 @@ with tab_deg:
                             if _venn_dir == "up":
                                 _deg_sets_new[g] = set(_res_g[
                                     (_res_g["padj"] < padj_t) &
-                                    (_res_g["log2FoldChange"] >= lfc_t)
+                                    ((_res_g["log2FoldChange"] >= lfc_t) & (_res_g["log2FoldChange"] > 0))
                                 ].index)
                             elif _venn_dir == "down":
                                 _deg_sets_new[g] = set(_res_g[
                                     (_res_g["padj"] < padj_t) &
-                                    (_res_g["log2FoldChange"] <= -lfc_t)
+                                    ((_res_g["log2FoldChange"] <= -lfc_t) & (_res_g["log2FoldChange"] < 0))
                                 ].index)
                             else:
                                 _deg_sets_new[g] = set(_res_g[
                                     (_res_g["padj"] < padj_t) &
-                                    (_res_g["log2FoldChange"].abs() >= lfc_t)
+                                    ((_res_g["log2FoldChange"].abs() >= lfc_t) & (_res_g["log2FoldChange"].abs() > 0))
                                 ].index)
                         st.session_state["venn_deg_sets"] = _deg_sets_new
                         st.session_state["venn_v_sel"]    = v_sel
@@ -5132,7 +5147,8 @@ Identifies genes whose response to treatment is modulated by another variable (e
                         _res_show = st.session_state["ia_results"]
                     _sig_ia = _res_show[
                         (_res_show["padj"] < _ia_padj) &
-                        (_res_show["log2FoldChange"].abs() >= _ia_lfc)
+                        (_res_show["log2FoldChange"].abs() >= _ia_lfc) &
+                        (_res_show["log2FoldChange"].abs() > 0)
                     ]
                     _ia_up = (_sig_ia["log2FoldChange"] > 0).sum()
                     _ia_dn = (_sig_ia["log2FoldChange"] < 0).sum()
@@ -5649,7 +5665,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     color_continuous_scale="RdBu_r",
                     color_continuous_midpoint=0,
                     template=plotly_template,
-                    title=f"Top {top_n_h} DEGs — Z-scored {_hm_norm_label} counts",
+                    title=f"Top {top_n_h} genes by padj — Z-scored {_hm_norm_label} counts",
                     labels={"x": "Sample", "y": "Gene", "color": "Z-score"},
                 )
                 fig_h.update_layout(
@@ -6559,7 +6575,7 @@ Visualize the correlation between two genes as a scatter plot. Displays Pearson 
 - **VST**: often useful for correlation analysis and PCA because variance is more stable, but suitability depends on sample size, outliers, batch effects, and study design
 """, lang))
 
-                _norm_corr = normalize_counts(st.session_state["counts_df"], st.session_state.get("norm_method", "log1p"))
+                _norm_corr = normalize_counts(st.session_state["counts_df"], st.session_state.get("norm_method", "log1p"), st.session_state.get("gene_lengths"))
                 _all_genes_corr = sorted(_norm_corr.index.tolist())
                 _cc1, _cc2 = st.columns(2)
                 _gene_a = _cc1.selectbox(ui("Gene A", lang), _all_genes_corr, key="corr_gene_a")
@@ -6646,7 +6662,10 @@ with tab_meta:
         _padj_frames = []
         _pval_frames = []
         for _cn, _rd in _batch.items():
-            _lfc_frames.append(_rd[["log2FoldChange"]].rename(columns={"log2FoldChange": _cn}))
+            _lfc_col = _rd["log2FoldChange"]
+            if "lfc_is_na" in _rd:      # an untested gene carries a placeholder LFC of 0; it is not a measured zero
+                _lfc_col = _lfc_col.mask(_rd["lfc_is_na"].astype(bool))
+            _lfc_frames.append(_lfc_col.rename(_cn).to_frame())
             _padj_frames.append(_rd[["padj"]].rename(columns={"padj": _cn}))
             _pval_frames.append(_rd[["pvalue"]].rename(columns={"pvalue": _cn}))
         _lfc_mat  = pd.concat(_lfc_frames,  axis=1, join="outer")
@@ -6766,11 +6785,11 @@ with tab_meta:
                 _p  = _padj_mat[_cn].fillna(1.0)
                 _lf = _lfc_mat[_cn].fillna(0.0)
                 if _meta_dir == "up":
-                    _sig_bool[_cn] = (_p < padj_t) & (_lf >= lfc_t)
+                    _sig_bool[_cn] = (_p < padj_t) & ((_lf >= lfc_t) & (_lf > 0))
                 elif _meta_dir == "down":
-                    _sig_bool[_cn] = (_p < padj_t) & (_lf <= -lfc_t)
+                    _sig_bool[_cn] = (_p < padj_t) & ((_lf <= -lfc_t) & (_lf < 0))
                 else:
-                    _sig_bool[_cn] = (_p < padj_t) & (_lf.abs() >= lfc_t)
+                    _sig_bool[_cn] = (_p < padj_t) & ((_lf.abs() >= lfc_t) & (_lf.abs() > 0))
 
             _n_sig = _sig_bool.sum(axis=1)
             # 統合p値の条件を追加

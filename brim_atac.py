@@ -264,6 +264,15 @@ def _check_sample_headers(names: Sequence[Any]) -> None:
         raise PeakCountMatrixError("Sample names must not reuse coordinate column names: " + ", ".join(reserved))
 
 
+def _text_peak_id_column(raw_tokens: pd.DataFrame):
+    """Return the name of a non-numeric 'peak_id' column (an identifier, not a sample), if present."""
+    for column in raw_tokens.columns:
+        if str(column).strip().lower() == "peak_id":
+            if pd.to_numeric(raw_tokens[column], errors="coerce").isna().any():
+                return column
+    return None
+
+
 def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
                            coordinate_column_mode: str, coordinate_system: str) -> pd.DataFrame:
     """Read and validate an integer peak-by-sample count matrix."""
@@ -276,6 +285,11 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
         _check_sample_headers(header[1:])
     elif coordinate_column_mode == "columns":
         remaining = list(header)
+        # BRIM's own export (ATAC/peak_counts.csv) carries a text peak_id column beside the coordinates;
+        # accept it as an identifier.  A numeric column named peak_id would be a sample, so it is not dropped.
+        peak_id_column = _text_peak_id_column(raw_tokens)
+        if peak_id_column is not None:
+            remaining = [name for name in remaining if name != peak_id_column]
         for name in ("chrom", "start", "end"):
             for position, column in enumerate(remaining):
                 if str(column).strip().lower() == name:
@@ -295,7 +309,7 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
         coordinate_source = raw[source_columns].copy()
         coordinate_source[source_columns[1:]] = raw_tokens[source_columns[1:]]
         coordinates = parse_peak_coordinates(coordinate_source.set_axis(["chrom", "start", "end"], axis=1), coordinate_system)
-        values = raw_tokens.drop(columns=source_columns)
+        values = raw_tokens.drop(columns=source_columns + ([peak_id_column] if peak_id_column is not None else []))
     else:
         raise PeakCountMatrixError("coordinate_column_mode must be 'index' or 'columns'.")
     transforms: list[dict[str, Any]] = []
