@@ -47,3 +47,19 @@ def test_samples_equal_after_stripping_are_rejected():
 def test_boolean_cells_are_not_counts():
     with pytest.raises(ValueError, match="Boolean"):
         _load("gene,a,b\ng1,True,2\ng2,False,3\n")
+
+
+def test_gene_length_reader_accepts_header_or_not_and_rejects_garbage():
+    ns = {"pd": pd, "np": np}
+    src = _SOURCE
+    exec(src[src.index("def prepare_gene_lengths"):src.index("def read_gene_length_frame")], ns)
+    exec(src[src.index("def read_gene_length_frame"):src.index("def active_counts_df")], ns)
+    read = ns["read_gene_length_frame"]
+    assert read(io.BytesIO(b"g1,100\ng2,200\n"), ",").iloc[:, 0].tolist() == [100, 200]
+    assert read(io.BytesIO(b"gene,len\ng1,100\n"), ",").iloc[:, 0].tolist() == [100]
+    with pytest.raises(ValueError):
+        read(io.BytesIO(b""), ",")
+    with pytest.raises(ValueError):
+        read(io.BytesIO("遺伝子,長さ\nあ,1\n".encode("cp932")), ",")
+    lengths = ns["prepare_gene_lengths"](pd.Series([100, 200], index=["g1", " g2"]))
+    assert list(lengths.index) == ["g1", "g2"]

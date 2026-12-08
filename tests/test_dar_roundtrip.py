@@ -204,3 +204,14 @@ def test_reimported_not_tested_peak_is_excluded_from_motif_sets_and_ora_gene_set
 def test_header_only_dar_table_is_rejected():
     with pytest.raises(b.DARSchemaError, match="no peaks"):
         b.read_dar_table(io.BytesIO(b"chrom,start,end,log2FoldChange,padj,pvalue\n"), ",", 0.05, 1.0, "0-based")
+
+
+@pytest.mark.parametrize("header, message", [
+    ("chrom,start,end,c1,c1", "Duplicate sample names"),
+    ("chrom,start,end,c1,", "must not be empty"),
+    ("chrom,start,end,c1,peak_id", "coordinate column names"),
+])
+def test_peak_count_matrix_rejects_bad_sample_headers(header, message):
+    text = header + "\nchr1,10,20,5,6\nchr1,30,40,7,8\n"
+    with pytest.raises(b.PeakCountMatrixError, match=message):
+        b.read_peak_count_matrix(io.BytesIO(text.encode()), ",", "columns", "0-based")

@@ -36,7 +36,8 @@ def exported():
 def test_export_keeps_original_zip_members_and_six_deg_columns(exported):
     _, _, contents = exported
     with zipfile.ZipFile(FIXTURES / "results.zip") as original:
-        assert set(contents) == set(original.namelist()) | {"Provenance/manifest.json", "Provenance/manifest.md"}
+        assert set(contents) == set(original.namelist()) | {"Provenance/manifest.json", "Provenance/manifest.md",
+                                                      "0.3_RNA_Sample_Conditions.csv"}
         for name in original.namelist():
             if name.endswith(".csv"):
                 actual = pd.read_csv(io.BytesIO(contents[name]), index_col=0)

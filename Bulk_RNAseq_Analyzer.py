@@ -814,6 +814,9 @@ def prepare_gene_lengths(raw_lengths):
     """Validate gene lengths used for TPM; every value must be positive and finite."""
     if raw_lengths is None or len(raw_lengths) == 0:
         raise ValueError("Gene length data is empty.")
+    raw_lengths = raw_lengths.copy()
+    if raw_lengths.index.dtype == object:
+        raw_lengths.index = [x.strip() if isinstance(x, str) else x for x in raw_lengths.index]
     if raw_lengths.index.duplicated().any():
         duplicates = raw_lengths.index[raw_lengths.index.duplicated()].astype(str).tolist()
         raise ValueError("Duplicate gene IDs: " + ", ".join(duplicates[:10]))
@@ -828,6 +831,22 @@ def prepare_gene_lengths(raw_lengths):
     if (values <= 0).any():
         raise ValueError(f"{int((values <= 0).sum())} zero or negative gene length value(s) detected.")
     return numeric.astype(float)
+
+
+def read_gene_length_frame(file_obj, sep):
+    """Read a gene-length file with or without a header; raise ValueError on unreadable input."""
+    file_obj.seek(0)
+    first = pd.read_csv(file_obj, sep=sep, nrows=1, header=None)
+    file_obj.seek(0)
+    first_val = first.iloc[0, 1] if first.shape[1] >= 2 else None
+    try:
+        float(first_val)
+        has_header = False
+    except (ValueError, TypeError):
+        has_header = True
+    frame = pd.read_csv(file_obj, sep=sep, index_col=0, header=0 if has_header else None)
+    file_obj.seek(0)
+    return frame
 
 
 def active_counts_df():
@@ -1044,8 +1063,17 @@ def run_deg(counts_df, metadata, ref_condition, test_condition, n_cpus=1):
 # ═══════════════════════════════════════════
 # 4. PLOTTING & EXPORT HELPERS
 # ═══════════════════════════════════════════
+def _drop_untested_rows(df, columns):
+    """Drop rows whose NA flags mark placeholder values (padj=1, LFC=0) rather than tested results."""
+    mask = pd.Series(False, index=df.index)
+    for column in columns:
+        if column in df.columns:
+            mask |= df[column].fillna(False).astype(bool)
+    return df.loc[~mask]
+
+
 def plot_volcano_plotly(df, padj_th, lfc_th, up_c, down_c, template='plotly_white', font="sans-serif", highlight_gene=None, font_size=12):
-    df_plot = df.copy()
+    df_plot = _drop_untested_rows(df, ("padj_is_na", "lfc_is_na")).copy()
     df_plot['-log10(padj)'] = -np.log10(df_plot['padj'].replace(0, 1e-300))
     df_plot['Status'] = 'NS'
     df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] > lfc_th), 'Status'] = 'Up'
@@ -1073,7 +1101,7 @@ def plot_volcano_plotly(df, padj_th, lfc_th, up_c, down_c, template='plotly_whit
     return fig
 
 def plot_ma_plotly(df, padj_th, lfc_th=1.0, up_c="#E64B35", down_c="#4DBBD5", template='plotly_white', font="sans-serif", highlight_gene=None, font_size=12):
-    df_plot = df.copy().reset_index()
+    df_plot = _drop_untested_rows(df, ("lfc_is_na",)).copy().reset_index()
     gene_col = df_plot.columns[0]
     df_plot['Status'] = 'NS'
     df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] >  lfc_th), 'Status'] = 'Up'
@@ -1186,6 +1214,10 @@ def collect_all_results():
     counts = {"rna": None, "atac": None}
     if st.session_state["counts_df"] is not None:
         files["0.1_Raw_Counts.csv"] = st.session_state["counts_df"].to_csv()
+    _rna_sample_meta = st.session_state.get("metadata")
+    if st.session_state["counts_df"] is not None and _rna_sample_meta is not None and len(_rna_sample_meta):
+        _listed = _rna_sample_meta.loc[_rna_sample_meta.index.isin(st.session_state["counts_df"].columns)]
+        files["0.3_RNA_Sample_Conditions.csv"] = _listed.rename_axis("sample").to_csv()
     if st.session_state.get("qc_filtered_df") is not None:
         files["0.2_QC_Filtered_Counts.csv"] = st.session_state["qc_filtered_df"].to_csv()
     if st.session_state["deg_results"] is not None:
@@ -1226,12 +1258,18 @@ def collect_all_results():
                 "duplicate_gene_rows_merged": st.session_state.get("sample_duplicate_gene_rows_merged", 0),
                 "duplicate_gene_aggregation": "sum by gene symbol",
             }
+        if (not st.session_state.get("is_sample_data") and st.session_state.get("upload_mode") == "single"
+                and st.session_state.get("sample_duplicate_gene_rows_merged", 0)):
+            inputs["rna"]["duplicate_gene_rows_merged"] = st.session_state["sample_duplicate_gene_rows_merged"]
+            inputs["rna"]["duplicate_gene_aggregation"] = "sum by gene identifier"
         settings["rna"] = {
             "lfc_threshold": st.session_state.get("lfc_t", 1.0),
             "padj_threshold": st.session_state.get("padj_t", 0.05),
-            "normalization": st.session_state.get("norm_method", "log1p"),
+            "normalization": st.session_state.get("norm_method", "log1p"),  # display/QC setting only
+            "deg_normalization": "DESeq2 median-of-ratios size factors on raw counts (independent of the display setting)",
             "low_count_filtering": {
-                "enabled": st.session_state.get("filter_enable", False),
+                # The low-count filter is applied only in single-study mode.
+                "enabled": bool(st.session_state.get("filter_enable", False)) and st.session_state.get("upload_mode") != "multi",
                 "min_count": st.session_state.get("filter_min_count", 10),
                 "min_samples": st.session_state.get("filter_min_samples", 2),
             },
@@ -1259,6 +1297,9 @@ def collect_all_results():
             }
     atac_results = st.session_state.get("atac_results")
     if atac_results is not None:
+        _atac_sample_meta = st.session_state.get("atac_metadata")
+        if _atac_sample_meta is not None and len(_atac_sample_meta):
+            files["ATAC/sample_conditions.csv"] = _atac_sample_meta.rename_axis("sample").to_csv()
         report = st.session_state.get("atac_validation_report") or {}
         source, atac_counts = brim_provenance.describe_atac_data(
             st.session_state.get("atac_input_provenance") or {
@@ -1556,6 +1597,10 @@ if st.session_state.get("upload_mode") is not None:
             and st.session_state.get("deg_results") is not None
         ):
             reset_threshold_dependent_results()
+        elif st.session_state.get("deg_t") != _new_deg_thresholds:
+            # Venn/UpSet gene sets (batch or multi-study workflows) also depend on the thresholds.
+            for _key in ("venn_deg_sets", "venn_v_sel", "venn_enr_kegg", "venn_enr_go"):
+                st.session_state[_key] = None
         st.session_state["deg_t"] = _new_deg_thresholds
 
 # — Sidebar: Low-count Filtering
@@ -2008,9 +2053,18 @@ def _render_atac_count_matrix_controls(uploaded_file, separator, lang):
         return
     sample_columns = [column for column in counts.columns if column not in {"peak_id", "chrom", "start", "end"}]
     st.caption(ui("Assign a condition to every ATAC sample.", lang, "すべてのATACサンプルに群を指定してください。"))
+    # Pre-fill only from the RNA assignment of a sample with the same name.  Guessing by column
+    # position could silently swap groups, so unmatched samples are left empty for the user.
+    _rna_metadata = st.session_state.get("metadata")
+    _rna_conditions = (_rna_metadata["condition"].astype(str).to_dict()
+                       if st.session_state.get("upload_mode") == "single" and _rna_metadata is not None
+                       and "condition" in _rna_metadata.columns else {})
+    if any(sample in _rna_conditions for sample in sample_columns):
+        st.caption(ui("Conditions were pre-filled from the RNA assignment of samples with the same name; samples without a match must be filled in.",
+                      lang, "同じ名前のRNAサンプルの群割り当てを初期値にしました。一致しないサンプルは入力してください。"))
     assignments = {}
     for index, sample in enumerate(sample_columns):
-        default = "Control" if index < len(sample_columns) / 2 else "Treatment"
+        default = _rna_conditions.get(sample, "")
         assignments[sample] = st.text_input(sample, value=default, key=f"atac_condition_{sample}",
                                             on_change=reset_atac_results).strip()
     if not all(assignments.values()):
@@ -3200,7 +3254,7 @@ with tab_upload:
             
             # 2. Duplicate check
             dups = df.index.duplicated().sum()
-            if dups == 0 and st.session_state.get("is_sample_data") and st.session_state.get("sample_duplicate_gene_rows_merged", 0):
+            if dups == 0 and st.session_state.get("sample_duplicate_gene_rows_merged", 0):
                 dups = int(st.session_state["sample_duplicate_gene_rows_merged"])
             if dups == 0:
                 c1.markdown(f"- ✅ **{ui('Duplicates', lang, '遺伝子名の重複')}**: {ui('None', lang, 'なし')}")
@@ -3249,19 +3303,16 @@ with tab_upload:
                 lsep = "\t" if lname.endswith((".tsv", ".txt")) else ","
                 # ファイルの1行目を確認してheaderの有無を自動判定する
                 # UI言語ではなくファイルの中身で判定する
-                _raw_first = pd.read_csv(uploaded_lengths, sep=lsep, nrows=1, header=None)
-                uploaded_lengths.seek(0)  # ファイルポインタをリセット
-                _first_val = _raw_first.iloc[0, 1] if _raw_first.shape[1] >= 2 else None
                 try:
-                    float(_first_val)
-                    # 1行目の2列目が数値 → headerなし
-                    len_df = pd.read_csv(uploaded_lengths, sep=lsep, index_col=0, header=None)
-                except (ValueError, TypeError):
-                    # 1行目の2列目が文字列 → headerあり
-                    uploaded_lengths.seek(0)
-                    len_df = pd.read_csv(uploaded_lengths, sep=lsep, index_col=0, header=0)
+                    len_df = read_gene_length_frame(uploaded_lengths, lsep)
+                except (ValueError, TypeError) as _length_read_error:
+                    st.session_state["gene_lengths"] = None
+                    st.error(ui("Invalid gene length data: {error}", lang, error=_length_read_error))
+                    len_df = None
                 # If no header, assume col 1 is ID, col 2 is length
-                if len(len_df.columns) >= 1:
+                if len_df is None:
+                    pass
+                elif len(len_df.columns) >= 1:
                     try:
                         _validated_lengths = prepare_gene_lengths(len_df.iloc[:, 0])
                     except ValueError as _length_error:
@@ -3393,6 +3444,8 @@ with tab_upload:
                                     st.warning(ui("Gene ID mapping matched {mapped} of {total} unique IDs. Unmapped IDs were retained unchanged.", lang,
                                                   mapped=len(m), total=len(set(ids))))
                                 raw_df.index = [m.get(i, i) for i in ids]
+                            _stripped_index = pd.Index([x.strip() if isinstance(x, str) else x for x in raw_df.index])
+                            _upload_duplicate_rows = int(_stripped_index.duplicated().sum())
                             counts_df = prepare_count_matrix(raw_df)
                         except (ValueError, TypeError, pd.errors.ParserError) as _input_error:
                             status.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
@@ -3409,7 +3462,7 @@ with tab_upload:
                             st.session_state["sp"] = _selected_species
                             st.session_state["metadata"] = None
                             st.session_state["is_sample_data"] = False
-                            st.session_state["sample_duplicate_gene_rows_merged"] = 0
+                            st.session_state["sample_duplicate_gene_rows_merged"] = _upload_duplicate_rows
                             st.session_state["last_validation_df"] = counts_df
                             status.update(label="✅ Ready!", state="complete", expanded=False)
                             st.rerun()
@@ -3867,7 +3920,13 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                         _f2.seek(0)
                         _fname2 = _f2.name.lower()
                         _sep2 = "\t" if _fname2.endswith((".tsv", ".txt")) else ","
-                        _raw = read_count_matrix_file(_f2, _sep2)
+                        try:
+                            _raw = read_count_matrix_file(_f2, _sep2)
+                        except (ValueError, TypeError) as _input_error:
+                            _sts.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
+                            st.error(ui("Invalid count matrix in {study}: {error}", lang,
+                                        study=_cfg["name"], error=_input_error))
+                            st.stop()
 
                         if _cfg["id_mode"] == "ensembl":
                             st.write(ui("🔗 Mapping Ensembl IDs for {study}...", lang, study=_cfg['name']))
@@ -4937,7 +4996,8 @@ Identifies genes whose response to treatment is modulated by another variable (e
                             _ia_coef_names = [
                                 c for c in _all_coef_names
                                 if (
-                                    _ia_var.lower() in c.lower()
+                                    ":" in c  # interaction terms only; main effects never contain ":"
+                                    and _ia_var.lower() in c.lower()
                                     and "condition" in c.lower()
                                     and "intercept" not in c.lower()
                                 )
@@ -5487,7 +5547,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
             )
             
             # Select top N by padj
-            top_genes = res_h.dropna(subset=["padj"]).sort_values("padj").head(top_n_h).index
+            top_genes = _drop_untested_rows(res_h.dropna(subset=["padj"]), ("padj_is_na", "lfc_is_na")).sort_values("padj").head(top_n_h).index
             top_genes = [g for g in top_genes if g in norm_cnt.index]
             if top_genes:
                 hm_df = norm_cnt.loc[top_genes]

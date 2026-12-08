@@ -65,6 +65,11 @@ def test_count_matrix_atac_ui_runs_and_mode_change_invalidates_results(monkeypat
     assert not app.exception
     assert any("Multi-omics" in tab.label for tab in app.tabs)
     app.button(key="atac_load_counts").click().run()
+    for _name in ("control_0", "control_1", "control_2"):
+        app.text_input(key=f"atac_condition_{_name}").set_value("Control")
+    for _name in ("treated_0", "treated_1", "treated_2"):
+        app.text_input(key=f"atac_condition_{_name}").set_value("Treatment")
+    app.run()
     assert not app.exception
     assert app.session_state["atac_counts_df"] is not None
     app.selectbox(key="atac_normalization").set_value("deseq2_median_of_ratios").run()
@@ -91,6 +96,11 @@ def test_same_name_and_size_different_atac_bytes_invalidate_all_downstream_state
     app.session_state["language_selector"] = "English"
     app.run()
     app.button(key="atac_load_counts").click().run()
+    for _name in ("control_0", "control_1", "control_2"):
+        app.text_input(key=f"atac_condition_{_name}").set_value("Control")
+    for _name in ("treated_0", "treated_1", "treated_2"):
+        app.text_input(key=f"atac_condition_{_name}").set_value("Treatment")
+    app.run()
     app.selectbox(key="atac_normalization").set_value("deseq2_median_of_ratios").run()
     app.button(key="atac_run_dar").click().run()
     app.session_state["integration_edge_results"] = pd.DataFrame({"old": [1]})

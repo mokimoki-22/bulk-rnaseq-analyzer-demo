@@ -251,6 +251,19 @@ def parse_peak_coordinates(index_or_columns: pd.Index | pd.Series | pd.DataFrame
     return result.reset_index(drop=True)
 
 
+def _check_sample_headers(names: Sequence[Any]) -> None:
+    """Reject blank, duplicated or coordinate-like sample names before pandas renames them."""
+    cleaned = [str(name).strip() for name in names]
+    if any(name == "" for name in cleaned):
+        raise PeakCountMatrixError("Sample names must not be empty.")
+    duplicated = sorted({name for name in cleaned if cleaned.count(name) > 1})
+    if duplicated:
+        raise PeakCountMatrixError("Duplicate sample names: " + ", ".join(duplicated))
+    reserved = sorted({name for name in cleaned if name.lower() in {"chrom", "start", "end", "peak_id"}})
+    if reserved:
+        raise PeakCountMatrixError("Sample names must not reuse coordinate column names: " + ", ".join(reserved))
+
+
 def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
                            coordinate_column_mode: str, coordinate_system: str) -> pd.DataFrame:
     """Read and validate an integer peak-by-sample count matrix."""
@@ -258,7 +271,17 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
         raise CoordinateSystemError("coordinate_system must be '0-based' or '1-based'.")
     # Preserve the historical coordinate dtype inference, but read count
     # tokens separately so pandas cannot round them before validation.
-    raw, raw_tokens = _read_frame_pair(file_obj, sep)
+    raw, raw_tokens, header = _read_frame_pair(file_obj, sep, include_header=True)
+    if coordinate_column_mode == "index":
+        _check_sample_headers(header[1:])
+    elif coordinate_column_mode == "columns":
+        remaining = list(header)
+        for name in ("chrom", "start", "end"):
+            for position, column in enumerate(remaining):
+                if str(column).strip().lower() == name:
+                    del remaining[position]
+                    break
+        _check_sample_headers(remaining)
     if coordinate_column_mode == "index":
         if raw.shape[1] < 2:
             raise PeakCountMatrixError("Index mode requires a coordinate column and samples.")

@@ -82,6 +82,9 @@ def test_atac_ui_low_n_warning_and_export(monkeypatch):
     app.session_state['language_selector'] = 'English'
     app.run(timeout=60)
     app.button(key='atac_load_counts').click().run(timeout=60)
+    for _name, _group in (('c1', 'Control'), ('c2', 'Control'), ('t1', 'Treatment')):
+        app.text_input(key=f'atac_condition_{_name}').set_value(_group)
+    app.run(timeout=60)
     app.selectbox(key='atac_normalization').set_value('deseq2_median_of_ratios').run(timeout=60)
     assert any('fewer than 3' in warning.value for warning in app.warning)
     app.button(key='atac_run_dar').click().run(timeout=60)
@@ -91,6 +94,8 @@ def test_atac_ui_low_n_warning_and_export(monkeypatch):
         app.run(timeout=60)
     with zipfile.ZipFile(io.BytesIO(downloads['results.zip'])) as archive:
         manifest = json.loads(archive.read('Provenance/manifest.json'))
+        sample_table = pd.read_csv(io.BytesIO(archive.read('ATAC/sample_conditions.csv')), index_col=0)
+    assert sample_table['condition'].to_dict() == {'c1': 'Control', 'c2': 'Control', 't1': 'Treatment'}
     assert manifest['settings']['atac']['samples_by_condition'] == {'Control': 2, 'Treatment': 1}
     assert manifest['settings']['atac']['sample_size_warnings'] == ['n=1: within-group variability cannot be assessed; 3 recommended']
 
