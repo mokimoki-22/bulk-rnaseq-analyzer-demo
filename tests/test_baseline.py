@@ -124,8 +124,9 @@ def test_sample_data_load_prepares_counts_for_deg() -> None:
     assert app.session_state["sample_duplicate_gene_rows_merged"] == int(
         raw_counts.index.duplicated().sum()
     )
-    for sample in counts.columns[6:]:
-        app.selectbox(key=f"gs_{sample}").set_value("G2")
+    # The sample's own three groups must survive loading (they used to be reset to G1/G2).
+    assert app.session_state["metadata"]["condition"].value_counts().to_dict() == {
+        "Control": 4, "Treatment_A": 4, "Treatment_B": 4}
     app.run(timeout=60)
     analyze = next(button for button in app.button if button.label == "Analyze")
     analyze.click().run(timeout=60)

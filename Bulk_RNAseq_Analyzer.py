@@ -745,6 +745,17 @@ def prepare_count_matrix(raw_df):
     if raw_df.index.isna().any() or (raw_df.index.astype(str).str.strip() == "").any():
         raise ValueError("Gene names must not be empty.")
 
+    if any(dtype == bool for dtype in raw_df.dtypes):
+        raise ValueError("Boolean (True/False) values are not valid counts.")
+    raw_df = raw_df.copy()
+    # Surrounding whitespace would make "g1" and " g1" different genes/samples.
+    if raw_df.index.dtype == object:
+        raw_df.index = [x.strip() if isinstance(x, str) else x for x in raw_df.index]
+    if raw_df.columns.dtype == object:
+        raw_df.columns = [x.strip() if isinstance(x, str) else x for x in raw_df.columns]
+    if raw_df.columns.duplicated().any():
+        duplicates = raw_df.columns[raw_df.columns.duplicated()].astype(str).tolist()
+        raise ValueError("Duplicate sample names: " + ", ".join(duplicates))
     numeric = raw_df.apply(pd.to_numeric, errors="coerce")
     if numeric.isna().any().any():
         invalid_count = int(numeric.isna().sum().sum())
@@ -3079,7 +3090,7 @@ def _render_integration_ui(lang):
 
 
 tab_upload, tab_deg, tab_multiomics, tab_viz, tab_network, tab_meta, tab_export, tab_info = st.tabs([
-    ui("Upload", lang), ui("DEG", lang), ui("Multi-omics", lang, "マルチオミクス"),
+    ui("Upload", lang), ui("DEG", lang), ui("Multi-omics", lang),
     ui("Visualization", lang), ui("Network", lang), ui("🔬 Meta", lang), ui("Export", lang), ui("Info", lang)
 ])
 
@@ -3189,6 +3200,8 @@ with tab_upload:
             
             # 2. Duplicate check
             dups = df.index.duplicated().sum()
+            if dups == 0 and st.session_state.get("is_sample_data") and st.session_state.get("sample_duplicate_gene_rows_merged", 0):
+                dups = int(st.session_state["sample_duplicate_gene_rows_merged"])
             if dups == 0:
                 c1.markdown(f"- ✅ **{ui('Duplicates', lang, '遺伝子名の重複')}**: {ui('None', lang, 'なし')}")
             else:
@@ -3283,6 +3296,12 @@ with tab_upload:
                     st.session_state["qc_filtered_df"] = cdf
                     st.session_state["metadata"] = meta
                     st.session_state["conditions"] = ["Control", "Treatment_A", "Treatment_B"]
+                    # Seed the group-assignment widgets so they do not overwrite the sample metadata.
+                    st.session_state["n_groups_input"] = 3
+                    for _i, _name in enumerate(st.session_state["conditions"]):
+                        st.session_state[f"gn_{_i}"] = _name
+                    for _sample, _condition in meta["condition"].items():
+                        st.session_state[f"gs_{_sample}"] = _condition
                     st.session_state["sp"] = SPECIES_MAP["Mouse (mmu)"]
                     st.session_state["is_sample_data"] = True
                     st.session_state["sample_duplicate_gene_rows_merged"] = duplicate_rows_merged
@@ -3414,7 +3433,7 @@ with tab_upload:
                     c2.metric(t("samples", lang), f"{df.shape[1]:,}")
                     c3.metric(t("qc_zeros", lang), f"{(df == 0).sum().sum() / df.size:.1%}")
                 st.dataframe(df.head(10), use_container_width=True)
-                ng = st.number_input(t("n_groups", lang), 2, 6, 2)
+                ng = st.number_input(t("n_groups", lang), 2, 6, 2, key="n_groups_input")
                 gnames = [
                     st.text_input(ui("Group {number}", lang, number=i+1), f"G{i+1}", key=f"gn_{i}").strip()
                     for i in range(ng)

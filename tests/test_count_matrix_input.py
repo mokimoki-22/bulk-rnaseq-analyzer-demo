@@ -31,3 +31,19 @@ def test_rows_with_extra_field_do_not_turn_gene_column_into_a_sample():
 def test_absurdly_large_counts_are_rejected_not_wrapped():
     with pytest.raises(ValueError, match="too large"):
         _load("gene,a,b\ng1,10,20\ng2,1e20,3\n")
+
+
+def test_surrounding_whitespace_in_gene_and_sample_names_is_stripped():
+    counts = _load("gene,a, b\ng1,1,2\n g1,3,4\n")
+    assert list(counts.index) == ["g1"] and list(counts.columns) == ["a", "b"]
+    assert counts.loc["g1"].tolist() == [4, 6]
+
+
+def test_samples_equal_after_stripping_are_rejected():
+    with pytest.raises(ValueError, match="Duplicate sample names"):
+        _load("gene,a, a\ng1,1,2\n")
+
+
+def test_boolean_cells_are_not_counts():
+    with pytest.raises(ValueError, match="Boolean"):
+        _load("gene,a,b\ng1,True,2\ng2,False,3\n")
