@@ -392,6 +392,11 @@ except ImportError:  # Keep the core module usable when copied on its own.
     UI_TRANSLATIONS = {}
     UI_PREFIX_TRANSLATIONS = {}
 
+try:
+    from i18n_ja import JA_UI_FALLBACK
+except ImportError:  # optional Japanese fallback table
+    JA_UI_FALLBACK = {}
+
 SUPPORTED_LANGUAGES = ("en", "ja", "zh_CN", "zh_TW", "es")
 _ENGLISH_TRANSLATIONS = {
     entry["en"]: entry
@@ -429,6 +434,8 @@ def ui(en, lang: str, ja=None, **kwargs):
         text = entry.get(lang) or entry.get("en", en)
     elif lang == "ja" and ja is not None:
         text = ja
+    elif lang == "ja" and en in JA_UI_FALLBACK:
+        text = JA_UI_FALLBACK[en]
     else:
         text = en
     if text == "__SOURCE__":

@@ -115,7 +115,7 @@ def test_rna_screen_warns_and_enables_feasible_contrast(nref, ntest, disabled):
         app.selectbox(key=f'gs_{sample}').set_value('G2')
     app.run(timeout=60)
     assert not app.exception
-    assert next(b for b in app.button if b.label == 'Analyze').disabled is disabled
+    assert app.button(key='deg_analyze_btn').disabled is disabled
     if not disabled and min(nref, ntest) < 3:
         assert any('fewer than 3' in warning.value for warning in app.warning)
     if min(nref, ntest) >= 3:
@@ -124,7 +124,7 @@ def test_rna_screen_warns_and_enables_feasible_contrast(nref, ntest, disabled):
         sliders = [s for s in app.slider if s.label == 'Number of CPU cores (Parallel Processing)']
         if sliders:
             sliders[0].set_value(1).run(timeout=60)
-        next(b for b in app.button if b.label == 'Analyze').click().run(timeout=120)
+        app.button(key='deg_analyze_btn').click().run(timeout=120)
         assert not app.exception
         result = app.session_state['deg_results']
         assert result is not None
@@ -152,7 +152,7 @@ def test_unselected_single_sample_group_does_not_block_and_contrast_change_clear
     app.selectbox(key='gs_e').set_value('G3')
     app.run(timeout=60)
     assert not app.exception
-    assert not next(b for b in app.button if b.label == 'Analyze').disabled
+    assert not app.button(key='deg_analyze_btn').disabled
     batch_a = pd.DataFrame({'padj': [.5], 'log2FoldChange': [0.]}, index=['g0'])
     batch_a.attrs.update({'samples_by_condition': {'G1': 2, 'G3': 1}, 'warnings': ['single sample warning']})
     batch_b = pd.DataFrame({'padj': [.6], 'log2FoldChange': [0.]}, index=['g1'])
@@ -213,7 +213,13 @@ def test_batch_executes_feasible_contrasts_excludes_one_vs_one_and_exports_warni
     with capture_downloads() as downloads:
         app.run(timeout=60)
     with zipfile.ZipFile(io.BytesIO(downloads['results.zip'])) as archive:
-        entries = json.loads(archive.read('Provenance/manifest.json'))['settings']['rna']['batch_contrasts']
+        manifest = json.loads(archive.read('Provenance/manifest.json'))
+        entries = manifest['settings']['rna']['batch_contrasts']
+    # A batch-only run has no single contrast, but the thresholds and normalization must still be recorded.
+    assert manifest['settings']['rna']['padj_threshold'] == app.session_state['padj_t']
+    assert manifest['settings']['rna']['lfc_threshold'] == app.session_state['lfc_t']
+    assert manifest['settings']['rna']['deg_normalization']
+    assert manifest['inputs']['rna']['count_matrix']['file_name'] == '0.1_Raw_Counts.csv'
     assert {e['contrast'] for e in entries} == set(results)
     assert all('within-group variability' in e['warnings'][0] for e in entries)
 
@@ -236,7 +242,7 @@ def test_rna_engine_failure_clears_previous_downstream_results(monkeypatch):
     app.session_state['tf_collectri'] = pd.DataFrame({'old': [1]})
     app.session_state['enr_go'] = pd.DataFrame({'old': [1]})
     app.session_state['gsea_results'] = pd.DataFrame({'old': [1]})
-    next(b for b in app.button if b.label == 'Analyze').click().run(timeout=60)
+    app.button(key='deg_analyze_btn').click().run(timeout=60)
     assert app.session_state['deg_results'] is None
     assert app.session_state['tf_collectri'] is None
     assert app.session_state['enr_go'] is None

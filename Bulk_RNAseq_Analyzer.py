@@ -1298,17 +1298,25 @@ def collect_all_results():
         settings["rna"]["sample_size_warnings"] = st.session_state["deg_results"].attrs.get("warnings", [])
     if batch_details:
         if settings["rna"] is None:
-            settings["rna"] = {}
-        settings["rna"]["batch_contrasts"] = batch_details
-        if inputs["rna"] is None and "0.1_Raw_Counts.csv" in files:
-            inputs["rna"] = {
-                "source_mode": "count_matrix",
-                "count_matrix": {"file_name": "0.1_Raw_Counts.csv",
-                                 "sha256": brim_provenance.file_checksum(files["0.1_Raw_Counts.csv"].encode("utf-8")),
-                                 "representation": "BRIM exported count matrix (UTF-8 CSV), after input preparation"},
-                "source_files": st.session_state["rna_input_files"],
-                "is_sample_data": st.session_state.get("is_sample_data", False),
+            # Batch-only run (no single contrast): still record the thresholds and normalization used.
+            settings["rna"] = {
+                "lfc_threshold": st.session_state.get("lfc_t", 1.0),
+                "padj_threshold": st.session_state.get("padj_t", 0.05),
+                "normalization": st.session_state.get("norm_method", "log1p"),
+                "deg_normalization": "DESeq2 median-of-ratios size factors on raw counts (independent of the display setting)",
+                "analysis_log": st.session_state.get("analysis_log", []),
+                "log2fc_inverted": False,
             }
+        settings["rna"]["batch_contrasts"] = batch_details
+    if inputs["rna"] is None and "0.1_Raw_Counts.csv" in files:
+        inputs["rna"] = {
+            "source_mode": "count_matrix",
+            "count_matrix": {"file_name": "0.1_Raw_Counts.csv",
+                             "sha256": brim_provenance.file_checksum(files["0.1_Raw_Counts.csv"].encode("utf-8")),
+                             "representation": "BRIM exported count matrix (UTF-8 CSV), after input preparation"},
+            "source_files": st.session_state["rna_input_files"],
+            "is_sample_data": st.session_state.get("is_sample_data", False),
+        }
     atac_results = st.session_state.get("atac_results")
     if atac_results is not None:
         _atac_sample_meta = st.session_state.get("atac_metadata")
@@ -1325,7 +1333,7 @@ def collect_all_results():
         )
         inputs["atac"] = {"source_mode": report.get("source_mode"), "source_file": source}
         annotation_reference = st.session_state.get("atac_reference_metadata")
-        if inputs["rna"] is None and annotation_reference is not None:
+        if settings["rna"] is None and annotation_reference is not None:
             settings["species"] = st.session_state.get("atac_species")
             settings["genome_build"] = st.session_state.get("atac_genome_build")
         settings["atac"] = {
@@ -4086,11 +4094,12 @@ with tab_multiomics:
                 key="p7_id_mode", on_change=p7_switch_id_mode,
                 help=ui("Changing this setting clears RNA input and dependent results.", lang,
                         "切り替えるとRNA入力と関連する解析結果は消去されます。"))
-    _integration_ready = (
-        st.session_state.get("deg_results") is not None
-        and st.session_state.get("atac_results") is not None
-        and st.session_state.get("atac_peak_gene_edges") is not None
-    )
+    def _integration_inputs_ready():
+        return (st.session_state.get("deg_results") is not None
+                and st.session_state.get("atac_results") is not None
+                and st.session_state.get("atac_peak_gene_edges") is not None)
+
+    _integration_ready = _integration_inputs_ready()
     _multi_tabs = st.tabs(
         [ui("ATAC-seq", lang, "ATAC-seq")]
         + ([ui("Integration", lang, "統合解析")] if _integration_ready else [])
@@ -4098,6 +4107,10 @@ with tab_multiomics:
     atac_tab = _multi_tabs[0]
     with atac_tab:
         render_atac_ui(lang)
+    if _integration_inputs_ready() != _integration_ready:
+        # The ATAC handlers just created or cleared the peak-gene edges: redraw so the Integration
+        # sub-tab appears (or disappears) immediately instead of one interaction later.
+        st.rerun()
     if _integration_ready:
         with _multi_tabs[1]:
             _render_integration_ui(lang)
@@ -4220,7 +4233,7 @@ with tab_deg:
                 if _ref_batch and _test_batch and set(_ref_batch) != set(_test_batch):
                     st.error("⛔ " + (ui('Cross-study comparison is not recommended ({value_0} vs {value_1}). Please compare groups within the same study.', lang, '異なるStudy間の直接比較は推奨されません（{value_0} vs {value_1}）。同一Study内の群を選択してください。', value_0=_ref_batch[0], value_1=_test_batch[0])))
             _analyze_disabled = _deg_unavailable
-            if st.button(ui("Analyze", lang), type="primary", disabled=_analyze_disabled):
+            if st.button(ui("Analyze", lang), type="primary", disabled=_analyze_disabled, key="deg_analyze_btn"):
                 reset_selected_rna_contrast()
                 meta = st.session_state["metadata"]
                 counts_per_group = meta[meta["condition"].isin([ref, test])]["condition"].value_counts()

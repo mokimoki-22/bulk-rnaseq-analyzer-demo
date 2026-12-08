@@ -48,7 +48,7 @@ def test_single_study_identifier_input_and_results_render():
         assert list(app.session_state['counts_df'].index) == list(frame.index)
         for sample in ('s3', 's4', 's5', 's6'):
             app.selectbox(key=f'gs_{sample}').set_value('G2').run()
-        analyze = next(button for button in app.button if button.label == 'Analyze')
+        analyze = app.button(key='deg_analyze_btn')
         with patch('plotly.basedatatypes.BaseFigure.to_image', return_value=b'fake-image'):
             analyze.click().run(timeout=120)
         assert not app.exception

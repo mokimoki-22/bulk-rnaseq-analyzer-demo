@@ -150,7 +150,7 @@ class IdentifierModeTests(unittest.TestCase):
         app.button(key='p7_validate_rna').click().run()
         for sample in ('s3', 's4', 's5', 's6'):
             app.selectbox(key=f'gs_{sample}').set_value('G2').run()
-        analyze = next(button for button in app.button if button.label == 'Analyze')
+        analyze = app.button(key='deg_analyze_btn')
         self.assertFalse(analyze.disabled)
         analyze.click().run(timeout=120)
         self.assertFalse(app.exception)

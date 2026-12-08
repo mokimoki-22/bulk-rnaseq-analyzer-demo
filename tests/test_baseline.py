@@ -128,7 +128,7 @@ def test_sample_data_load_prepares_counts_for_deg() -> None:
     assert app.session_state["metadata"]["condition"].value_counts().to_dict() == {
         "Control": 4, "Treatment_A": 4, "Treatment_B": 4}
     app.run(timeout=60)
-    analyze = next(button for button in app.button if button.label == "Analyze")
+    analyze = app.button(key="deg_analyze_btn")
     analyze.click().run(timeout=60)
     assert not app.exception
     assert app.session_state["deg_results"] is not None
@@ -142,14 +142,14 @@ def test_app_starts_and_renders_existing_primary_tabs() -> None:
 
     assert not app.exception
     labels = {tab.label for tab in app.tabs}
-    for expected_section in (
-        "Upload",
-        "DEG",
-        "Visualization",
-        "Network",
-        "Meta",
-        "Export",
-        "Info",
+    for expected_sections in (
+        ("Upload", "アップロード"),
+        ("DEG",),
+        ("Visualization", "可視化"),
+        ("Network", "ネットワーク"),
+        ("Meta", "メタ"),
+        ("Export", "エクスポート"),
+        ("Info", "情報"),
     ):
-        assert any(expected_section in label for label in labels)
+        assert any(section in label for label in labels for section in expected_sections)
     assert any("Multi-omics" in label or "マルチオミクス" in label for label in labels)
