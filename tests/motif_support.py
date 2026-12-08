@@ -16,11 +16,11 @@ _COLUMNS = ["peak_id", "chrom", "start", "end", "log2FoldChange", "pvalue", "pad
 # (peak_id, chrom, start, end, lfc, padj, padj_is_na, lfc_is_na): every boundary case is written out.
 BOUNDARY_ROWS = [
     ("open_clear", "chr1", 100, 200, 2.0, 0.001, False, False),
-    ("open_padj_boundary", "chr1", 300, 400, 1.0, 0.05, False, False),          # padj == 0.05 and lfc == 1: included
-    ("open_padj_just_out", "chr1", 500, 600, 2.0, 0.0500001, False, False),     # just above the padj limit
+    ("open_padj_boundary", "chr1", 300, 400, 1.0, 0.0499999, False, False),     # padj just below 0.05 and lfc == 1: included
+    ("open_padj_just_out", "chr1", 500, 600, 2.0, 0.05, False, False),          # padj == the limit: excluded (strict <)
     ("open_lfc_just_out", "chr1", 700, 800, 0.9999, 0.001, False, False),       # just below the lfc limit
     ("closing_clear", "chr1", 900, 1000, -2.0, 0.001, False, False),
-    ("closing_boundary", "chr1", 1100, 1200, -1.0, 0.05, False, False),
+    ("closing_boundary", "chr1", 1100, 1200, -1.0, 0.0499999, False, False),
     ("closing_lfc_just_out", "chr1", 1300, 1400, -0.9999, 0.001, False, False),
     ("zero_lfc_significant", "chr1", 1500, 1600, 0.0, 0.001, False, False),     # lfc == 0 is never opening/closing
     ("not_tested_padj_na", "chr1", 1700, 1800, 3.0, 1.0, True, False),          # padj NA: excluded everywhere

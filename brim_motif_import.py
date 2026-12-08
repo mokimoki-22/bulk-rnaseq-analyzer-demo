@@ -140,8 +140,8 @@ def build_peak_sets(dar: pd.DataFrame, thresholds: Mapping[str, Any], genome_bui
     if chroms.str.strip().eq("").any() or chroms.str.contains(r"\s", regex=True).any():
         raise MotifImportError("Chromosome names must be non-empty and must not contain whitespace.")
 
-    opening_mask = tested & padj.le(padj_limit) & lfc.ge(lfc_limit) & lfc.gt(0)
-    closing_mask = tested & padj.le(padj_limit) & lfc.le(-lfc_limit) & lfc.lt(0)
+    opening_mask = tested & padj.lt(padj_limit) & lfc.ge(lfc_limit) & lfc.gt(0)
+    closing_mask = tested & padj.lt(padj_limit) & lfc.le(-lfc_limit) & lfc.lt(0)
     original_ids = dar["peak_id"].astype(str)
     sanitized = original_ids.str.replace(r"\s", "_", regex=True)
     exported = tested
@@ -257,7 +257,7 @@ def render_motif_readme(peak_sets: PeakSets, app_version: str, generated_at: str
         lines.append(f"- {kind}: {state}")
     lines += [
         "",
-        f"Peak-set thresholds / peak集合の閾値: padj <= {_format_number(thresholds['atac_padj'])}, "
+        f"Peak-set thresholds / peak集合の閾値: padj < {_format_number(thresholds['atac_padj'])}, "
         f"|log2FC| >= {_format_number(thresholds['atac_lfc'])} (log2FC = 0 is never opening or closing)",
         THRESHOLD_SOURCE_NOTE, THRESHOLD_SOURCE_NOTE_JA,
         f"Genome build / genome build: {peak_sets.genome_build}  Species / 種: {peak_sets.species}",

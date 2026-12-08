@@ -23,7 +23,7 @@ def _sets(dar=None, thresholds=THRESHOLDS, build="hg38", species="Human"):
     return mi.build_peak_sets(boundary_dar_table() if dar is None else dar, thresholds, build, species)
 
 
-def test_boundaries_are_inclusive_and_untested_or_zero_lfc_peaks_are_excluded():
+def test_padj_is_strict_lfc_is_inclusive_and_untested_or_zero_lfc_peaks_are_excluded():
     peak_sets = _sets()
     expected = expected_boundary_sets()
     assert set(peak_sets.opening["name"]) == expected["opening"]
@@ -170,7 +170,7 @@ def test_readme_states_the_conditions_the_bed_files_and_the_required_sentences()
     peak_sets = _sets(synthetic_dar_table())
     text = mi.render_motif_readme(peak_sets, "9.9.9", "2026-09-21T00:00:00")
     assert "BRIM 9.9.9" in text and "2026-09-21T00:00:00" in text
-    assert "padj <= 0.05" in text and "|log2FC| >= 1" in text and "log2FC = 0 is never opening or closing" in text
+    assert "padj < 0.05" in text and "|log2FC| >= 1" in text and "log2FC = 0 is never opening or closing" in text
     assert mi.THRESHOLD_SOURCE_NOTE in text and mi.THRESHOLD_SOURCE_NOTE_JA in text
     assert "Genome build / genome build: hg38" in text and "0-based half-open (BED)" in text
     assert mi.BACKGROUND_DEFINITION in text and mi.BACKGROUND_DEFINITION_JA in text

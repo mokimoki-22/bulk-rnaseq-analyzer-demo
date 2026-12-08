@@ -54,8 +54,8 @@ def test_each_lfc_na_flag_is_not_tested_and_zero_effect_is_not_directional():
 
 
 def test_boundary_mixed_unique_counts_and_rna_only_summary():
-    r = rna([("G", 1, .05, 0, 0), ("RNA_ONLY", 2, .01, 0, 0)])
-    e = edges([("open", "G", 1, .05, 0, 0), ("close", "G", -2, .01, 0, 0), ("na", "G", 0, 1, 1, 0)])
+    r = rna([("G", 1, .049, 0, 0), ("RNA_ONLY", 2, .01, 0, 0)])
+    e = edges([("open", "G", 1, .049, 0, 0), ("close", "G", -2, .01, 0, 0), ("na", "G", 0, 1, 1, 0)])
     result = classified(r, e)
     assert set(result.integration_class) == {"concordant_activation", "discordant_closed_up", "atac_not_tested"}
     summary = multi.summarize_integration_by_gene(result, T).set_index("gene_key")
@@ -145,3 +145,11 @@ def test_summary_does_not_mutate_input_attrs_and_matches_unsummarized_rna_table(
     assert by_gene.loc["b", "integration_class"] == "both_not_tested"
     assert by_gene.loc["c", "integration_class"] == "not_significant"
     assert by_gene.loc["c", "n_mapped_peaks"] == 0
+
+
+def test_padj_equal_to_threshold_is_not_significant_but_lfc_equal_is():
+    r = rna([("EQ_PADJ", 2, .05, 0, 0), ("EQ_LFC", 1, .01, 0, 0)])
+    e = edges([("p1", "EQ_PADJ", 2, .05, 0, 0), ("p2", "EQ_LFC", 1, .01, 0, 0)])
+    result = classified(r, e).set_index("gene_key")
+    assert not result.loc["EQ_PADJ", "rna_significant"] and not result.loc["EQ_PADJ", "atac_significant"]
+    assert result.loc["EQ_LFC", "rna_significant"] and result.loc["EQ_LFC", "atac_significant"]

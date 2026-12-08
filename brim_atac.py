@@ -332,7 +332,7 @@ def _classify_dar(result: pd.DataFrame, padj_threshold: float,
     tested = ~result["padj_is_na"] & ~result["lfc_is_na"]
     significant = (
         tested
-        & result["padj"].le(padj_threshold)
+        & result["padj"].lt(padj_threshold)
         & result["log2FoldChange"].abs().ge(lfc_threshold)
         & result["log2FoldChange"].ne(0)
     )
@@ -977,7 +977,7 @@ def export_peaks_as_bed(dar_df: pd.DataFrame, direction: str,
         tested = ~dar_df["padj_is_na"].astype(bool)
         if "lfc_is_na" in dar_df:
             tested &= ~dar_df["lfc_is_na"].astype(bool)
-        selected = dar_df.loc[tested & dar_df["padj"].le(padj)]
+        selected = dar_df.loc[tested & dar_df["padj"].lt(padj)]
         if direction == "opening":
             selected = selected.loc[selected["log2FoldChange"].ge(lfc)
                                     & selected["log2FoldChange"].gt(0)]

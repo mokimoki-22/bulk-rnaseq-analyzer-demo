@@ -106,7 +106,7 @@
 - データは標準化したRNA表（`standardize_rna_results(deg_results, "gene_symbol")`）。照合はD3と同じ
   strip/casefold。
 - 列: `tf_rna_log2FoldChange`、`tf_rna_padj`、`tf_rna_padj_is_na`、`tf_rna_lfc_is_na`、`tf_expression_status`。
-- status: `supported_up/down`（NAでなく、`padj ≤ rna_padj`かつ`|lfc| ≥ rna_lfc`。閾値はLevel 1の設定を
+- status: `supported_up/down`（NAでなく、`padj < rna_padj`かつ`|lfc| ≥ rna_lfc`。閾値はLevel 1の設定を
   引数で受け取る＝I-3.2）、`not_significant`（検定済みで閾値未満）、`not_tested`（いずれかのNAフラグが
   True。`log2FoldChange`と`padj`は空欄で、補完しない＝I-1.1）、`not_in_rna_results`、`ambiguous_symbol`
   （casefold一致が複数）。
@@ -116,7 +116,7 @@
   `padj = rna_padj`と`|lfc| = rna_lfc`の境界は支持。符号でup/down。
 
 ### D6 `n_axes_supported`
-- Level 2の軸は3つ。標的濃縮は`padj ≤ alpha`（既定0.05、引数）かつ`n_targets_in_set ≥ 1`で支持。
+- Level 2の軸は3つ。標的濃縮は`padj < alpha`（既定0.05、引数）かつ`n_targets_in_set ≥ 1`で支持。
   expressionとactivityは`supported_*`で支持。motif軸は`not_run`で数えない。
 - 列: `n_axes_supported`（支持軸数）、`n_axes_evaluable`（支持/非支持が確定した軸数。`not_tested`、
   `not_run`、`not_estimated`、`insufficient_samples`、`not_in_rna_results`、`ambiguous_symbol`は除く。
@@ -311,10 +311,10 @@ D1〜D9の受入テストに加えて、PLAN.mdの次の項目を満たす。
   Level 1再実行で`integration_enrichment`・`integration_tf_results`が`None`になり、旧ORA CSVがZIPに残らない。
 
 ### 5.2 D5の境界とD4の非有限値（A3）
-- D5: `supported_up/down`は、NA・非有限でなく、`padj ≤ rna_padj`かつ`|lfc| ≥ rna_lfc`かつ**`lfc != 0`**
+- D5: `supported_up/down`は、NA・非有限でなく、`padj < rna_padj`かつ`|lfc| ≥ rna_lfc`かつ**`lfc != 0`**
   （Level 1のRNA有意判定`brim_multiomics.py`と同じ規則。閾値は`integration_settings["thresholds"]`から引数で受ける）。
   `lfc == 0`は閾値を満たしても`not_significant`。値が非有限の場合は`not_tested`（値は空欄、補完しない）。
-  テスト: `lfc == 0`かつ`padj ≤ rna_padj`で`not_significant`。`rna_lfc = 0`かつ`lfc = 0`は支持されない。
+  テスト: `lfc == 0`かつ`padj < rna_padj`で`not_significant`。`rna_lfc = 0`かつ`lfc = 0`は支持されない。
 - D4: 対象TFの列、またはcontrastのどちらかの群のサンプルのスコアに非有限値（NaN・inf）が1つでもあれば
   `not_estimated`とし、`tf_activity_score`は空欄。NaNを除いた再計算はしない。`supported_up`は
   testの最小値がreferenceの最大値より大きい場合（同値は`not_separated`）。

@@ -280,7 +280,7 @@ def attach_tf_expression(tf_table: pd.DataFrame, rna_results: pd.DataFrame,
         if padj_na or lfc_na or not (np.isfinite(lfc) and np.isfinite(padj)):
             records.append({**blank, **record, "tf_expression_status": "not_tested"})
             continue
-        supported = padj <= padj_limit and abs(lfc) >= lfc_limit and lfc != 0
+        supported = padj < padj_limit and abs(lfc) >= lfc_limit and lfc != 0
         status = ("supported_up" if lfc > 0 else "supported_down") if supported else "not_significant"
         records.append({**record, "tf_rna_log2FoldChange": lfc, "tf_rna_padj": padj, "tf_expression_status": status})
     added = pd.DataFrame(records, index=tf_table.index)
@@ -382,7 +382,7 @@ def count_supported_axes(tf_table: pd.DataFrame, alpha: float = 0.05) -> pd.Data
         raise TFIntegrationError("alpha must be within [0, 1].")
     result = tf_table.copy()
     padj = pd.to_numeric(result["target_enrichment_padj"], errors="coerce")
-    target_supported = padj.le(float(alpha)) & pd.to_numeric(result["n_targets_in_set"], errors="coerce").ge(1)
+    target_supported = padj.lt(float(alpha)) & pd.to_numeric(result["n_targets_in_set"], errors="coerce").ge(1)
     expression_supported = result["tf_expression_status"].isin(EXPRESSION_SUPPORTED)
     activity_supported = result["tf_activity_status"].isin(ACTIVITY_SEPARATED)
     result["axis_target_enrichment_supported"] = target_supported.astype(bool)
@@ -579,7 +579,7 @@ def build_tf_summary(runs: Mapping[str, Mapping[str, Any]], network_info: Mappin
                       for run in ordered],
         "symbol_matching": matching,
         "expression_rule": {"thresholds": {k: v for k, v in first["settings"]["thresholds"].items() if k.startswith("rna_")},
-                            "supported_requires": "not NA, padj <= rna_padj, |log2FC| >= rna_lfc, log2FC != 0"},
+                            "supported_requires": "not NA, padj < rna_padj, |log2FC| >= rna_lfc, log2FC != 0"},
         "activity_rule": ACTIVITY_RULE, "activity_parameters": first["activity_meta"] or "not recorded",
         "contrast": first["settings"]["contrast"],
         "fingerprints": first["fingerprints"], "motif_axis": "not_run",

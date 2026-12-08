@@ -734,13 +734,13 @@ RNAとATACは別々の閾値を使う。
 RNA significant:
     rna_padj_is_na == False
     and rna_lfc_is_na == False
-    and rna_padj <= RNA_PADJ_THRESHOLD
+    and rna_padj < RNA_PADJ_THRESHOLD
     and abs(rna_log2FoldChange) >= RNA_LFC_THRESHOLD
 
 ATAC significant:
     atac_padj_is_na == False
     and atac_lfc_is_na == False
-    and atac_padj <= ATAC_PADJ_THRESHOLD
+    and atac_padj < ATAC_PADJ_THRESHOLD
     and abs(atac_log2FoldChange) >= ATAC_LFC_THRESHOLD
 ```
 

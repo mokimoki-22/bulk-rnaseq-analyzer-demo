@@ -200,8 +200,8 @@ def classify_integration_edges(integrated: pd.DataFrame, thresholds: Mapping[str
         result[column] = _as_bool(result[column], column)
     rna_not = result["rna_padj_is_na"] | result["rna_lfc_is_na"]
     atac_not = result["atac_padj_is_na"] | result["atac_lfc_is_na"]
-    rna_sig = ~rna_not & result["rna_padj"].le(rpadj) & result["rna_log2FoldChange"].abs().ge(rlfc) & result["rna_log2FoldChange"].ne(0)
-    atac_sig = ~atac_not & result["atac_padj"].le(apadj) & result["atac_log2FoldChange"].abs().ge(alfc) & result["atac_log2FoldChange"].ne(0)
+    rna_sig = ~rna_not & result["rna_padj"].lt(rpadj) & result["rna_log2FoldChange"].abs().ge(rlfc) & result["rna_log2FoldChange"].ne(0)
+    atac_sig = ~atac_not & result["atac_padj"].lt(apadj) & result["atac_log2FoldChange"].abs().ge(alfc) & result["atac_log2FoldChange"].ne(0)
     classes = pd.Series("not_significant", index=result.index, dtype="object")
     classes.loc[rna_not & atac_not] = "both_not_tested"
     classes.loc[rna_not & ~atac_not] = "rna_not_tested"
@@ -286,7 +286,7 @@ def summarize_integration_by_gene(integrated: pd.DataFrame, thresholds: Mapping[
         extra: list[dict[str, Any]] = []
         for record in rna.loc[~rna["gene_key"].isin(mapped)].itertuples(index=False):
             rna_not = bool(record.padj_is_na or record.lfc_is_na)
-            rna_sig = (not rna_not and record.padj <= float(thresholds["rna_padj"])
+            rna_sig = (not rna_not and record.padj < float(thresholds["rna_padj"])
                        and abs(record.log2FoldChange) >= float(thresholds["rna_lfc"])
                        and record.log2FoldChange != 0)
             extra.append({"gene_key": record.gene_key, "gene_symbol": record.gene_key,

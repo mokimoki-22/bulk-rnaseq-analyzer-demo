@@ -209,12 +209,12 @@ def _tfs(*symbols):
 
 def test_expression_axis_keeps_na_as_not_tested_and_applies_level1_rules():
     rna = _rna([("UP", 2.0, 0.01, False, False), ("DOWN", -2.0, 0.01, False, False),
-                ("EDGE", 1.0, 0.05, False, False), ("ONE", 1.0, 1.0, False, False),
+                ("EDGE", 1.0, 0.05, False, False), ("EDGELFC", 1.0, 0.049, False, False), ("ONE", 1.0, 1.0, False, False),
                 ("NAPADJ", 3.0, 1.0, True, False), ("NALFC", 0.0, 0.001, False, True),
                 ("ZERO", 0.0, 0.001, False, False), ("Dup", 2.0, 0.01, False, False), ("DUP", 2.0, 0.01, False, False)])
-    table = tf.attach_tf_expression(_tfs("up", "DOWN", "EDGE", "ONE", "NAPADJ", "NALFC", "ZERO", "GONE", "dup"), rna, RNA_T)
+    table = tf.attach_tf_expression(_tfs("up", "DOWN", "EDGE", "EDGELFC", "ONE", "NAPADJ", "NALFC", "ZERO", "GONE", "dup"), rna, RNA_T)
     status = dict(zip(table.tf_symbol, table.tf_expression_status))
-    assert status == {"up": "supported_up", "DOWN": "supported_down", "EDGE": "supported_up",
+    assert status == {"up": "supported_up", "DOWN": "supported_down", "EDGE": "not_significant", "EDGELFC": "supported_up",
                       "ONE": "not_significant", "NAPADJ": "not_tested", "NALFC": "not_tested",
                       "ZERO": "not_significant", "GONE": "not_in_rna_results", "dup": "ambiguous_symbol"}
     by_tf = table.set_index("tf_symbol")
