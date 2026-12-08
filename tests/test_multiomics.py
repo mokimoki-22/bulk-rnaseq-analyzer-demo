@@ -129,3 +129,19 @@ def test_rna_resets_clear_integration_results_but_keep_atac_input():
             assert st.session_state["rna_contrast"] == {"reference": "control", "test": "treated"}
         else:
             assert st.session_state["rna_contrast"] is None
+
+
+def test_summary_does_not_mutate_input_attrs_and_matches_unsummarized_rna_table():
+    r = rna([("a", 2, .01, 0, 0), ("b", 0, 1., 1, 0), ("c", 1.5, .2, 0, 0)])
+    e = edges([("p1", "a", 2, .01, 0, 0), ("p2", "a", -2, .01, 0, 0), ("p3", "b", 0, 1., 1, 0)])
+    integrated = classified(r, e)
+    rna_object = integrated.attrs["rna_results"]
+    before = integrated.copy(deep=True)
+    summary = multi.summarize_integration_by_gene(integrated, T)
+    assert integrated.attrs["rna_results"] is rna_object
+    pd.testing.assert_frame_equal(integrated, before)
+    by_gene = summary.set_index("gene_key")
+    assert by_gene.loc["a", "integration_class"] == "mixed_accessibility"
+    assert by_gene.loc["b", "integration_class"] == "both_not_tested"
+    assert by_gene.loc["c", "integration_class"] == "not_significant"
+    assert by_gene.loc["c", "n_mapped_peaks"] == 0

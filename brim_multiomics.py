@@ -227,6 +227,10 @@ def summarize_integration_by_gene(integrated: pd.DataFrame, thresholds: Mapping[
     if "integration_class" not in integrated:
         integrated = classify_integration_edges(integrated, thresholds)
     rna = integrated.attrs.get("rna_results")
+    # DataFrame.copy() deep-copies ``attrs``; the per-gene copies below would otherwise
+    # deep-copy the whole RNA table for every gene.  Work on an attrs-free view.
+    integrated = integrated.copy(deep=False)
+    integrated.attrs = {}
     rows: list[dict[str, Any]] = []
     for gene_key, group in integrated.groupby("gene_key", sort=True):
         first = group.iloc[0]
@@ -279,19 +283,22 @@ def summarize_integration_by_gene(integrated: pd.DataFrame, thresholds: Mapping[
     summary = pd.DataFrame(rows)
     if isinstance(rna, pd.DataFrame):
         mapped = set(integrated["gene_key"])
+        extra: list[dict[str, Any]] = []
         for record in rna.loc[~rna["gene_key"].isin(mapped)].itertuples(index=False):
             rna_not = bool(record.padj_is_na or record.lfc_is_na)
             rna_sig = (not rna_not and record.padj <= float(thresholds["rna_padj"])
                        and abs(record.log2FoldChange) >= float(thresholds["rna_lfc"])
                        and record.log2FoldChange != 0)
-            summary.loc[len(summary)] = {"gene_key": record.gene_key, "gene_symbol": record.gene_key,
+            extra.append({"gene_key": record.gene_key, "gene_symbol": record.gene_key,
                 "rna_log2FoldChange": record.log2FoldChange, "rna_padj": record.padj,
                 "rna_padj_is_na": record.padj_is_na, "rna_lfc_is_na": record.lfc_is_na,
                 "n_mapped_peaks": 0, "n_opening_peaks": 0, "n_closing_peaks": 0, "n_significant_peaks": 0,
                 "n_atac_padj_na_peaks": 0, "n_atac_lfc_na_peaks": 0, "n_atac_not_tested_peaks": 0,
                 "n_atac_tested_peaks": 0, "accessibility_pattern": "no_significant_peak",
                 "representative_peak_id": None, "representative_peak_rule": "not_applicable",
-                "source_edge_ids": [], "integration_class": "rna_not_tested" if rna_not else ("rna_only_no_mapped_peak" if rna_sig else "not_significant")}
+                "source_edge_ids": [], "integration_class": "rna_not_tested" if rna_not else ("rna_only_no_mapped_peak" if rna_sig else "not_significant")})
+        if extra:
+            summary = pd.concat([summary, pd.DataFrame(extra)], ignore_index=True)
     return summary.sort_values("gene_key", kind="stable").reset_index(drop=True)
 
 
