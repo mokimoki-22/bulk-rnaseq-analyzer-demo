@@ -757,6 +757,8 @@ def prepare_count_matrix(raw_df):
     if not np.allclose(values, np.rint(values), rtol=0, atol=1e-9):
         raise ValueError("Decimal values were detected. Raw integer counts are required.")
 
+    if (values > np.iinfo(np.int64).max / 4).any():
+        raise ValueError("Count values are too large to be raw read counts.")
     counts_df = numeric.astype(np.int64)
     if counts_df.index.duplicated().any():
         counts_df = counts_df.groupby(level=0, sort=False).sum()
@@ -786,9 +788,14 @@ def read_count_sample_names(file_obj, sep):
 
 def read_count_matrix_file(file_obj, sep):
     """Read a count file while preserving detection of duplicate sample headers."""
-    read_count_sample_names(file_obj, sep)
+    names = read_count_sample_names(file_obj, sep)
     frame = pd.read_csv(file_obj, sep=sep, index_col=0)
     file_obj.seek(0)
+    # A data row with more fields than the header makes pandas shift the columns
+    # (the gene column would silently become a "sample").  Reject that shape.
+    if [str(c).strip() for c in frame.columns] != names:
+        raise ValueError("Data rows have more fields than the header (check the separator, "
+                         "decimal commas and quoting); the column layout does not match the header.")
     return frame
 
 
