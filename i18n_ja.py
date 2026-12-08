@@ -138,7 +138,6 @@ JA_UI_FALLBACK = {
     '📝 Reproducibility': '📝 再現性',
     'Show all references': 'すべての参考文献を表示',
     'Gene lengths (CSV/TSV)': '遺伝子長（CSV/TSV）',
-    'Analyze': '解析',
     'Up only': 'Upのみ',
     'Down only': 'Downのみ',
     'Plot type': 'プロットの種類',

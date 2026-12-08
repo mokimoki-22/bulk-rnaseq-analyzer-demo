@@ -10,6 +10,7 @@ import platform
 import zipfile
 import json
 import zlib
+import hashlib
 from contextlib import contextmanager
 from dataclasses import asdict
 import brim_atac
@@ -1498,13 +1499,13 @@ with st.sidebar:
         ]
         # 次のアクション案内
         if st.session_state.get("counts_df") is None:
-            _next = "⬆️ " + (ui('Upload your data in the Upload tab', lang, 'Uploadタブでデータをアップロード'))
+            _next = "⬆️ " + (ui('Upload your data in the Upload tab', lang, 'アップロードタブでデータをアップロード'))
         elif st.session_state.get("metadata") is None:
-            _next = "⬆️ " + (ui('Assign groups in the Upload tab', lang, 'Uploadタブで群を設定してください'))
+            _next = "⬆️ " + (ui('Assign groups in the Upload tab', lang, 'アップロードタブで群を設定してください'))
         elif st.session_state.get("deg_results") is None:
             _next = "➡️ " + (ui('Run Analyze in the DEG tab', lang, 'DEGタブでAnalyzeを実行'))
         else:
-            _next = "➡️ " + (ui('Go to Visualization or Network tab', lang, 'VisualizationまたはNetworkタブへ'))
+            _next = "➡️ " + (ui('Go to Visualization or Network tab', lang, 'Visualizationまたはネットワークタブへ'))
     else:
         _status_items = [
             (s1, ui('Upload ({value_0} Studies)', lang, 'データアップロード（{value_0} Study）', value_0=_n_studies_sb)),
@@ -1514,11 +1515,11 @@ with st.sidebar:
             (s4, ui('TF / Network', lang, 'TF / Network解析')),
         ]
         if st.session_state.get("counts_df") is None:
-            _next = "⬆️ " + (ui('Upload files in the Upload tab', lang, 'Uploadタブでファイルをアップロード'))
+            _next = "⬆️ " + (ui('Upload files in the Upload tab', lang, 'アップロードタブでファイルをアップロード'))
         elif _n_batch_sb < 2:
             _next = "➡️ " + (ui('Run Batch DEG (2+ contrasts) in DEG tab', lang, 'DEGタブで一括実行（2コントラスト以上）'))
         elif st.session_state.get("lfc_meta_matrix") is None:
-            _next = "➡️ " + (ui('Run LFC integration in Meta tab', lang, 'MetaタブでLFC統合を実行'))
+            _next = "➡️ " + (ui('Run LFC integration in Meta tab', lang, 'メタ解析タブでLFC統合を実行'))
         else:
             _next = "✅ " + (ui('All steps complete', lang, '全ステップ完了'))
 
@@ -3755,7 +3756,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     _cpm_qc = qc_df.div(_lib_size_qc, axis=1) * 1e6
                     log_qc = np.log1p(_cpm_qc)
                     st.caption(
-                        ui('ℹ️ Correlation heatmap and PCA in this QC tab are always computed using **log1p(CPM)**, regardless of the normalization setting in the sidebar. The sidebar normalization (e.g. VST) applies to DEG analysis and the Visualization tab.', lang, 'ℹ️ このQCタブの相関ヒートマップとPCAは、常に **log1p(CPM)** で計算されます。サイドバーの正規化設定（VST等）はDEG解析とVisualizationタブに適用されます。')
+                        ui('ℹ️ Correlation heatmap and PCA in this QC tab are always computed using **log1p(CPM)**, regardless of the normalization setting in the sidebar. The sidebar normalization (e.g. VST) applies to DEG analysis and the Visualization tab.', lang, 'ℹ️ このQCタブの相関ヒートマップとPCAは、常に **log1p(CPM)** で計算されます。サイドバーの正規化設定（VST等）はDEG解析と可視化タブに適用されます。')
                     )
                     corr_mat = log_qc.corr()
                     fig_corr = px.imshow(
@@ -4832,7 +4833,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
         _counts_ia = active_counts_df()
 
         if _meta_ia is None or _counts_ia is None:
-            st.info("💡 " + (ui('Please upload data in the Upload tab first.', lang, 'まずUploadタブでデータをアップロードしてください。')))
+            st.info("💡 " + (ui('Please upload data in the Upload tab first.', lang, 'まずアップロードタブでデータをアップロードしてください。')))
         else:
             _interaction_reserved_columns = {"condition", "batch", "sample_label"}
             _extra_cols = [c for c in _meta_ia.columns if c not in _interaction_reserved_columns]
@@ -5407,7 +5408,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
 
                         else:
                             st.info(
-                                ui('No interaction variable set. Please configure additional variables in the Upload tab.', lang, '交互作用変数が設定されていません。Uploadタブで追加変数を設定してください。')
+                                ui('No interaction variable set. Please configure additional variables in the Upload tab.', lang, '交互作用変数が設定されていません。アップロードタブで追加変数を設定してください。')
                             )
 
 
@@ -5470,12 +5471,29 @@ with tab_viz:
             [ui("Volcano", lang), ui("MA Plot", lang), ui("Heatmap", lang), ui("Gene Plot", lang)]
         )
         def get_img_bytes(fig, fmt, dpi):
-            """Plotly図を画像バイト列に変換。"""
+            """Plotly図を画像バイト列に変換。
+
+            Rendering through kaleido costs seconds per figure and every widget interaction reruns the whole
+            script, so the bytes are cached per (figure content, format, dpi) and the cache is kept small.
+            """
+            cache = st.session_state.setdefault("_figure_image_cache", {})
             try:
-                return fig.to_image(format=fmt, scale=dpi/72)
+                cache_key = hashlib.sha1(
+                    (fig.to_json() + f"|{fmt}|{dpi}").encode("utf-8", errors="replace")).hexdigest()
+            except Exception:
+                cache_key = None
+            if cache_key is not None and cache_key in cache:
+                return cache[cache_key]
+            try:
+                image = fig.to_image(format=fmt, scale=dpi/72)
             except Exception as e:
                 st.error(ui("Export error: {error}", lang, error=e))
                 return None
+            if cache_key is not None:
+                if len(cache) >= 24:
+                    cache.pop(next(iter(cache)))
+                cache[cache_key] = image
+            return image
 
 
         plotly_config = {
