@@ -199,3 +199,8 @@ def test_reimported_not_tested_peak_is_excluded_from_motif_sets_and_ora_gene_set
     assert multi.extract_gene_set(summary, 'concordant_activation') == ['g2']
     assert multi.extract_gene_set(summary, 'atac_not_tested') == ['g1']
     assert ie.build_ora_background(summary) == ['g2']
+
+
+def test_header_only_dar_table_is_rejected():
+    with pytest.raises(b.DARSchemaError, match="no peaks"):
+        b.read_dar_table(io.BytesIO(b"chrom,start,end,log2FoldChange,padj,pvalue\n"), ",", 0.05, 1.0, "0-based")

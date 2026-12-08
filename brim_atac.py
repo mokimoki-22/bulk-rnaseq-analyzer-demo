@@ -531,6 +531,8 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
     errors = []
     if df.columns.duplicated().any():
         return ValidationResult(False, errors=("Duplicate DAR columns are not allowed.",))
+    if len(df) == 0:
+        return ValidationResult(False, errors=("The DAR table contains no peaks (header only?).",))
     flag_names = {"padj_is_na", "lfc_is_na"}
     normalized_flags = [str(c).strip().casefold() for c in df.columns
                         if str(c).strip().casefold() in flag_names]
