@@ -1527,17 +1527,17 @@ def collect_all_results():
             "user_provided_mapping": st.session_state.get("atac_applied_user_mapping"),
         }
         counts["atac"] = atac_counts
-        files["ATAC/dar_standardized.csv"] = atac_results.to_csv(index=False)
+        files["ATAC/dar_standardized.csv"] = atac_results.to_csv(index=False, lineterminator="\n")
         if "is_significant" in atac_results:
             files["ATAC/dar_significant.csv"] = atac_results.loc[
                 atac_results["is_significant"].astype(bool)
-            ].to_csv(index=False)
+            ].to_csv(index=False, lineterminator="\n")
         if report.get("source_mode") == "count_matrix" and st.session_state.get("atac_counts_df") is not None:
-            files["ATAC/peak_counts.csv"] = st.session_state["atac_counts_df"].to_csv(index=False)
+            files["ATAC/peak_counts.csv"] = st.session_state["atac_counts_df"].to_csv(index=False, lineterminator="\n")
         if st.session_state.get("atac_peak_gene_edges") is not None:
-            files["ATAC/peak_gene_edges.csv"] = st.session_state["atac_peak_gene_edges"].to_csv(index=False)
+            files["ATAC/peak_gene_edges.csv"] = st.session_state["atac_peak_gene_edges"].to_csv(index=False, lineterminator="\n")
         if st.session_state.get("atac_unmapped_peaks") is not None:
-            files["ATAC/unmapped_peaks.csv"] = st.session_state["atac_unmapped_peaks"].to_csv(index=False)
+            files["ATAC/unmapped_peaks.csv"] = st.session_state["atac_unmapped_peaks"].to_csv(index=False, lineterminator="\n")
         files["ATAC/atac_validation.json"] = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False)
         if st.session_state.get("atac_reference_metadata") is not None:
             files["Provenance/reference_manifest.json"] = json.dumps(
@@ -1556,7 +1556,7 @@ def collect_all_results():
         tf_runs, _tf_stale = _current_tf_level2_runs(integration_genes)
         if tf_runs:
             tf_block = brim_tf_integration.build_tf_summary(tf_runs, next(iter(tf_runs.values()))["network_info"])
-            files["Integration/tf_candidates.csv"] = brim_tf_integration.combine_tf_tables(tf_runs).to_csv(index=False)
+            files["Integration/tf_candidates.csv"] = brim_tf_integration.combine_tf_tables(tf_runs).to_csv(index=False, lineterminator="\n")
             files["Integration/tf_summary.json"] = json.dumps(tf_block, indent=2, ensure_ascii=False, allow_nan=False)
             exported_provenance["tf_level2"] = tf_block
             # Level 3 needs a current Level 2 result and peak sets that still match (I-6.2); like Level 2 it is rebuilt
@@ -1573,8 +1573,8 @@ def collect_all_results():
                     motif_bundle, motif_source, motif_state, tf_runs, float(st.session_state.get("tf_level3_alpha", 0.05))))
                 exported_provenance["tf_level3"] = brim_motif_import.build_motif_summary(
                     motif_source, motif_state, float(st.session_state.get("tf_level3_alpha", 0.05)))
-        files["Integration/integration_edges.csv"] = integration_edges.to_csv(index=False)
-        files["Integration/gene_summary.csv"] = integration_genes.to_csv(index=False)
+        files["Integration/integration_edges.csv"] = integration_edges.to_csv(index=False, lineterminator="\n")
+        files["Integration/gene_summary.csv"] = integration_genes.to_csv(index=False, lineterminator="\n")
         files["Integration/summary.json"] = json.dumps(
             integration_summary or {}, indent=2, ensure_ascii=False, allow_nan=False
         )
@@ -1596,7 +1596,7 @@ def collect_all_results():
             for library_type, library_result in ora_result.get("libraries", {}).items():
                 result_frame = library_result.get("results")
                 if isinstance(result_frame, pd.DataFrame):
-                    files[f"Integration/ORA/{integration_class}_{library_type}.csv"] = result_frame.to_csv(index=False)
+                    files[f"Integration/ORA/{integration_class}_{library_type}.csv"] = result_frame.to_csv(index=False, lineterminator="\n")
         files["Integration/ORA/history.json"] = json.dumps(ora_history, indent=2, ensure_ascii=False, allow_nan=False)
         settings["integration"] = exported_provenance if integration_provenance is not None or tf_runs else None
         counts["integration"] = {
@@ -2075,7 +2075,7 @@ def _render_atac_results(lang):
                                   "DAR peak", lang))
     st.dataframe(results, width="stretch")
     st.download_button(
-        ui("Download DAR table", lang, "DAR表をダウンロード"), results.to_csv(index=False).encode("utf-8"),
+        ui("Download DAR table", lang, "DAR表をダウンロード"), results.to_csv(index=False, lineterminator="\n").encode("utf-8"),
         file_name="BRIM_ATAC_DAR_results.csv", mime="text/csv", key="atac_download_dar",
     )
     edges = st.session_state.get("atac_peak_gene_edges")
@@ -2089,7 +2089,7 @@ def _render_atac_results(lang):
         st.dataframe(edges, width="stretch")
         st.download_button(
             ui("Download peak–gene edges", lang, "peak–gene edgeをダウンロード"),
-            edges.to_csv(index=False).encode("utf-8"), file_name="BRIM_ATAC_peak_gene_edges.csv",
+            edges.to_csv(index=False, lineterminator="\n").encode("utf-8"), file_name="BRIM_ATAC_peak_gene_edges.csv",
             mime="text/csv", key="atac_download_edges",
         )
     unmapped = st.session_state.get("atac_unmapped_peaks")
@@ -3198,7 +3198,7 @@ def _render_integration_ui(lang):
                               "summary": comparison["summary"]}
                 st.session_state["p7_partial_result"] = {
                     "binding": binding, "table": comparison["gene_comparison"],
-                    "csv": comparison["gene_comparison"].to_csv(index=False),
+                    "csv": comparison["gene_comparison"].to_csv(index=False, lineterminator="\n"),
                     "provenance_json": json.dumps(provenance, ensure_ascii=False, indent=2, allow_nan=False),
                 }
             except (ValueError, TypeError, KeyError) as error:
@@ -4938,7 +4938,7 @@ with tab_deg, tab_guard():
                 # CSVダウンロード
                 st.download_button(
                     "📥 " + (ui('Download gene list (CSV)', lang, '遺伝子一覧をCSVでダウンロード')),
-                    _filtered_df.to_csv(index=False),
+                    _filtered_df.to_csv(index=False, lineterminator="\n"),
                     "venn_gene_list.csv", "text/csv",
                     key="dl_venn_genes"
                 )
@@ -4979,7 +4979,7 @@ with tab_deg, tab_guard():
                             _fig_vk.update_layout(yaxis={"categoryorder": "total ascending", "title": ""}, font=dict(size=11))
                             st.plotly_chart(_fig_vk, width="stretch")
                             st.download_button(
-                                ui("📥 KEGG CSV", lang), _vk_df.to_csv(index=False),
+                                ui("📥 KEGG CSV", lang), _vk_df.to_csv(index=False, lineterminator="\n"),
                                 "venn_kegg.csv", "text/csv", key="dl_venn_kegg"
                             )
 
@@ -5008,7 +5008,7 @@ with tab_deg, tab_guard():
                             _fig_vg.update_layout(yaxis={"categoryorder": "total ascending", "title": ""}, font=dict(size=11))
                             st.plotly_chart(_fig_vg, width="stretch")
                             st.download_button(
-                                ui("📥 GO CSV", lang), _vg_df.to_csv(index=False),
+                                ui("📥 GO CSV", lang), _vg_df.to_csv(index=False, lineterminator="\n"),
                                 "venn_go.csv", "text/csv", key="dl_venn_go"
                             )
 

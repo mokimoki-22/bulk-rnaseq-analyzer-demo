@@ -1027,8 +1027,8 @@ def build_motif_export_files(bundle: Mapping[str, str] | None, source: Mapping[s
     imports = (state or {}).get("imports", {})
     if not imports or source is None:
         return files
-    files["Integration/motif_results.csv"] = motif_results_table(imports).to_csv(index=False)
-    files["Integration/motif_symbol_map.csv"] = motif_symbol_map_table(imports).to_csv(index=False)
+    files["Integration/motif_results.csv"] = motif_results_table(imports).to_csv(index=False, lineterminator="\n")
+    files["Integration/motif_symbol_map.csv"] = motif_symbol_map_table(imports).to_csv(index=False, lineterminator="\n")
     summary = build_motif_summary(source, state, alpha)
     files["Integration/motif_import_record.json"] = json.dumps(
         {"imports": summary["imports"], "history": summary["import_history"]}, indent=2, ensure_ascii=False, allow_nan=False)
@@ -1041,7 +1041,7 @@ def build_motif_export_files(bundle: Mapping[str, str] | None, source: Mapping[s
         frame["targets_in_set"] = frame["targets_in_set"].map(lambda hits: ";".join(hits))
         frames.append(frame)
     if frames:
-        files["Integration/tf_candidates_with_motif.csv"] = pd.concat(frames, ignore_index=True).to_csv(index=False)
+        files["Integration/tf_candidates_with_motif.csv"] = pd.concat(frames, ignore_index=True).to_csv(index=False, lineterminator="\n")
     return files
 
 
