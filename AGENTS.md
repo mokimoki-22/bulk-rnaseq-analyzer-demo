@@ -169,9 +169,9 @@ corresponding `padj_is_na` / `lfc_is_na` flag column. DESeq2 emits NA for
 independent filtering, Cooks outlier removal, or all-zero counts — none of
 which mean the feature was tested and found non-significant.
 
-The existing `run_deg()` currently does bare `fillna(1.0)`. This is a known
-defect scheduled for repair in Phase 0.5. **Do not copy this pattern into
-new code**, and do not "fix" new code to match it.
+`run_deg()` keeps the placeholder `fillna` (padj 1.0, log2FC 0.0) by design, but it
+first records `padj_is_na` and `lfc_is_na`; the flags carry the NA. **Do not copy the
+bare `fillna` pattern into new code**, and do not "fix" new code to match it.
 
 Downstream, features with `padj_is_na == True` must be classified as
 `rna_not_tested` / `atac_not_tested`, never as `atac_only`,
@@ -251,10 +251,12 @@ default. All thresholds are function arguments.
 ## I-4. External access and distribution
 
 **I-4.1 — Do not add network calls.**
-The complete allowed set is the two that already exist:
-`mygene.info` (gene ID mapping) and `string-db.org` (network image). Both
+The complete allowed set of calls that carry user data is the two that already
+exist: `mygene.info` (gene ID mapping) and `string-db.org` (network image). Both
 must stay behind explicit user action and be recorded in the manifest as
-`external_services_used`.
+`external_services_used`. Two fetches carry no user data and are documented in
+the README (Google Fonts on page load, MathJax during plot image export); do not
+add others.
 
 The ATAC and integration features add no network calls at all.
 (Design §16.3)

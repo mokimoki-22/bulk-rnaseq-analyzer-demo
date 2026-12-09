@@ -49,12 +49,11 @@ def test_boolean_values_are_not_accepted_as_dar_numbers():
     assert not brim_atac.validate_dar_table(raw, "0-based", 0.05, 1.0).valid
 
 
-def test_cr_only_motif_file_is_read_or_reported_in_a_catchable_way():
-    data = b"Motif Name\tConsensus\tP-value\tLog P-value\tq-value (Benjamini)\rGATA1\tNNGATAA\t0.01\t-4\t0.1\r"
-    try:
-        result = motif.read_motif_results(data, "knownResults.txt", "homer_known")
-    except motif.MotifImportError:
-        return                                              # a clear, catchable message is acceptable
+def test_cr_only_motif_file_is_read():
+    header = ["Motif Name", "Consensus", "P-value", "Log P-value", "q-value (Benjamini)"]
+    row = ["GATA1", "NNGATAA", "0.01", "-4", "0.1"]
+    data = ("\t".join(header) + "\r" + "\t".join(row) + "\r").encode()      # old-Mac line endings: CR only
+    result = motif.read_motif_results(data, "knownResults.txt", "homer_known")
     assert len(result.rows) == 1
 
 

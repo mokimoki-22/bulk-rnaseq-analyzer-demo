@@ -61,6 +61,23 @@ def _validate_thresholds(thresholds: Mapping[str, Any]) -> tuple[float, float, f
     return values
 
 
+_ENSEMBL_VERSIONED = r"^(ENS[A-Z]*[GTP]\d+)\.\d+(_PAR_Y)?$"
+
+
+def strip_ensembl_versions(keys: pd.Series) -> pd.Series:
+    """Remove the version of Ensembl IDs (ENSG00000141510.16 -> ENSG00000141510), keeping a _PAR_Y marker.
+
+    Symbols that merely end in .<digits> (AC092069.1) are not Ensembl IDs and are left alone.
+    """
+    return keys.astype(str).str.replace(_ENSEMBL_VERSIONED, r"\1\2", regex=True)
+
+
+def edge_gene_keys(values: pd.Series, gene_id_type: str) -> pd.Series:
+    """Join keys for the ATAC side; they must be built exactly like the RNA side (strip, and drop Ensembl versions)."""
+    keys = values.astype(str).str.strip()
+    return strip_ensembl_versions(keys) if gene_id_type == "gene_id" else keys
+
+
 def standardize_rna_results(deg_results: pd.DataFrame, gene_id_type: str) -> pd.DataFrame:
     """Validate explicitly declared RNA identifiers and preserve NA provenance.
 
@@ -79,7 +96,7 @@ def standardize_rna_results(deg_results: pd.DataFrame, gene_id_type: str) -> pd.
     result["gene_key"] = source.astype(str).str.strip()
     transforms: list[dict[str, Any]] = []
     if gene_id_type == "gene_id":
-        stripped = result["gene_key"].str.replace(r"^(ENS[A-Z]*[GTP]\d+)\.\d+$", r"\1", regex=True)
+        stripped = strip_ensembl_versions(result["gene_key"])
         changed = int((stripped != result["gene_key"]).sum())
         result["gene_key"] = stripped
         transforms.append({"name": "ensembl_version_suffix_removed", "applied": changed > 0,
@@ -163,7 +180,7 @@ def integrate_peak_gene_edges(rna: pd.DataFrame, edges: pd.DataFrame, thresholds
         raise IntegrationError("RNA gene identifier type is missing.")
     edge_key = key_type
     source = edges.copy()
-    source["gene_key"] = source[edge_key].astype(str).str.strip()
+    source["gene_key"] = edge_gene_keys(source[edge_key], edge_key)
     if source["gene_key"].eq("").any():
         raise IntegrationError("Peak--gene edge identifiers must be non-empty.")
     for column in ("gene_id", "gene_symbol", "edge_id"):

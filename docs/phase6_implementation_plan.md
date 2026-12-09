@@ -74,8 +74,8 @@
 - 新しいStreamlit非依存関数`build_peak_sets`を作る。既存の`brim_atac.export_peaks_as_bed`は変更しない。理由: `"all"`が検定されなかったpeakまで出力する既存の挙動を`tests/test_atac.py:528`が固定しており、背景には使えないため。
 - 入力は`atac_results`（標準DAR表）と、`integration_settings["thresholds"]`の`atac_padj`・`atac_lfc`、`genome_build`、`species`。ライブのウィジェット値は使わない（I-3.2）。
 - 検定済みpeakは`~padj_is_na & ~lfc_is_na`。
-  - `opening`: 検定済みかつ`padj ≤ atac_padj`かつ`lfc ≥ atac_lfc`かつ`lfc > 0`。
-  - `closing`: 検定済みかつ`padj ≤ atac_padj`かつ`lfc ≤ -atac_lfc`かつ`lfc < 0`。
+  - `opening`: 検定済みかつ`padj < atac_padj`かつ`lfc ≥ atac_lfc`かつ`lfc > 0`。
+  - `closing`: 検定済みかつ`padj < atac_padj`かつ`lfc ≤ -atac_lfc`かつ`lfc < 0`。
   - `background`: 検定済みの全peak（opening・closing・非有意を含む。`padj_is_na`は除く。I-1.1）。
   - 境界は等号を含む。`_classify_dar`の規則とも一致させる。
 - BEDの形式:

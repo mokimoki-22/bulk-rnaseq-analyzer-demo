@@ -681,7 +681,7 @@ def _cached_online_mapping(id_list, species_id, _event):
                             or item["query"] not in chunk
                             or ("symbol" in item and (not isinstance(item["symbol"], str) or not item["symbol"]))):
                         raise ValueError("Invalid mapping response entry.")
-                    if 'symbol' in item:
+                    if 'symbol' in item and item['query'] not in mapped_dict:      # hits come best-first; keep the best
                         mapped_dict[item['query']] = item['symbol']
             else:
                 failed = True
@@ -757,15 +757,23 @@ def normalize_counts(counts_df, method="log1p", gene_lengths=None):
             st.error(ui("⛔ Gene length data is required for TPM calculation. Please provide gene length data in the Upload tab.", lang))
             st.stop()
     elif method == "VST":
+        import streamlit as st
         try:
-            from pydeseq2.preprocessing import vst_fit_transform
-            return pd.DataFrame(
-                vst_fit_transform(counts_df.T.values),
-                index=counts_df.columns,
-                columns=counts_df.index
-            ).T
+            try:
+                from pydeseq2.preprocessing import vst_fit_transform      # PyDESeq2 0.4.x
+                _vst = pd.DataFrame(vst_fit_transform(counts_df.T.values), index=counts_df.columns,
+                                    columns=counts_df.index).T
+            except ImportError:                                           # PyDESeq2 0.5+: VST is a DeseqDataSet method
+                from pydeseq2.dds import DeseqDataSet
+                _vst_dds = DeseqDataSet(counts=counts_df.T,
+                                        metadata=pd.DataFrame({"condition": ["all"] * counts_df.shape[1]}, index=counts_df.columns),
+                                        design="~1", quiet=True)
+                _vst_dds.vst(use_design=False)
+                _vst = pd.DataFrame(_vst_dds.layers["vst_counts"], index=counts_df.columns, columns=counts_df.index).T
+            st.session_state["_vst_fallback"] = False
+            return _vst
         except Exception as _vst_err:
-            import streamlit as st
+            st.session_state["_vst_fallback"] = True          # the figures must not be labelled "VST" any more
             st.warning(ui("⚠️ VST failed ({error}). Falling back to log1p(CPM). Check that PyDESeq2 is installed correctly.", lang,
                           error=_vst_err))
             lib_size = counts_df.sum(axis=0)
@@ -1256,7 +1264,14 @@ def plot_gsea_dot_plotly(df, title, template='plotly_white', font="sans-serif", 
     df_plot = df.copy()
     try:
         if 'Tag %' in df_plot.columns:
-            df_plot['Size'] = df_plot['Tag %'].apply(lambda x: float(x.replace('%','')) if isinstance(x, str) else x)
+            def _tag_percent(x):
+                if isinstance(x, str):
+                    if "/" in x:
+                        hits, total = x.split("/", 1)
+                        return 100.0 * float(hits) / float(total)
+                    return float(x.replace('%', ''))
+                return x
+            df_plot['Size'] = df_plot['Tag %'].apply(_tag_percent)
         else:
             df_plot['Size'] = 10
     except (AttributeError, TypeError, ValueError):
@@ -2467,7 +2482,7 @@ def _integration_metadata(rna, gene_id_type):
         "atac": {
             "species": atac_species, "genome_build": st.session_state.get("atac_genome_build"),
             "contrast": st.session_state.get("atac_contrast"),
-            "gene_keys": edges[edge_column].astype(str).str.strip().tolist(),
+            "gene_keys": brim_multiomics.edge_gene_keys(edges[edge_column], edge_column).tolist(),
         },
     }
 
@@ -3560,7 +3575,7 @@ with tab_upload:
                             _load_mapping = []
                             raw_df = read_count_matrix_file(uploaded_counts, sep)
                             if id_mode_sel == t("gene_ids_opt", lang):
-                                ids = [re.sub(r'\.\d+$', '', str(idx)) for idx in raw_df.index]
+                                ids = brim_multiomics.strip_ensembl_versions(pd.Series([str(idx).strip() for idx in raw_df.index], dtype=object)).tolist()
                                 _load_services.append(external_service_record("mygene.info", "gene IDs", _source_file))
                                 m = run_online_mapping(ids, "mouse" if _selected_species["org"]=="mmu" else "human", event=_load_services[-1])
                                 _load_mapping.append({
@@ -4080,7 +4095,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
 
                         if _cfg["id_mode"] == "ensembl":
                             st.write(ui("🔗 Mapping Ensembl IDs for {study}...", lang, study=_cfg['name']))
-                            _ids2 = [re.sub(r'\.\d+$', '', str(_x)) for _x in _raw.index]
+                            _ids2 = brim_multiomics.strip_ensembl_versions(pd.Series([str(_x).strip() for _x in _raw.index], dtype=object)).tolist()
                             _org2 = "mouse" if _cfg["sp"]["org"] == "mmu" else "human"
                             _load_services.append(external_service_record("mygene.info", "gene IDs", _load_sources[-1]))
                             _map2 = run_online_mapping(_ids2, _org2, event=_load_services[-1])
@@ -4220,7 +4235,7 @@ with tab_deg:
     _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
     if st.session_state["counts_df"] is None:
         if _is_jp:
-            st.info("💡 **データがありません**\n\nまずは **Upload** タブでカウント行列をアップロードし、メタデータを設定してください。")
+            st.info("💡 **データがありません**\n\nまずは **アップロード** タブでカウント行列をアップロードし、メタデータを設定してください。")
         else:
             st.info(ui("💡 **Empty State**\n\nPlease upload a count matrix and set metadata in the **Upload** tab first.", lang))
     else:
@@ -4770,7 +4785,7 @@ with tab_deg:
                     for _g in _venn_groups:
                         _row[_g] = "✅" if _gene in _deg_sets[_g] else ""
                     _in_groups = [_g for _g in _venn_groups if _gene in _deg_sets[_g]]
-                    _row["Groups"] = " & ".join(_in_groups)
+                    _row["Groups"] = " & ".join(sorted(_in_groups))      # same order as the region filter below
                     _rows.append(_row)
                 _member_df = pd.DataFrame(_rows)
 
@@ -4787,7 +4802,8 @@ with tab_deg:
                 # ラベルを日本語/英語で
                 _filter_labels = {
                     "All": ui('All genes', lang, 'All（全遺伝子）'),
-                    " & ".join(sorted(_venn_groups)): "🔴 " + (ui('Common to all 3 groups', lang, '3群共通')) if len(_venn_groups) == 3 else "",
+                    " & ".join(sorted(_venn_groups)): "🔴 " + (ui('Common to all 3 groups', lang, '3群共通') if len(_venn_groups) == 3
+                                                         else ui('Common to both groups', lang, '2群共通')),
                 }
                 _filter_sel = st.selectbox(
                     ui('Select region', lang, '領域を選択 / Select region'),
@@ -5502,7 +5518,7 @@ with tab_viz:
     _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
     if st.session_state["deg_results"] is None:
         if _is_jp:
-            st.info("💡 **解析結果がありません**\n\nまずは **DEG** タブで差次発現解析（Analyze）を実行してください。")
+            st.info("💡 **解析結果がありません**\n\nまずは **DEG Analysis** タブで差次発現解析（Analyze）を実行してください。")
         else:
             st.info(ui("💡 **Empty State**\n\nPlease run differential expression analysis in the **DEG** tab first.", lang))
     else:
@@ -5544,9 +5560,9 @@ with tab_viz:
                 with st.container():
                     st.markdown("**" + ui("Analysis Plot Colors", lang) + "**")
                     _ecmap_opts = ["Viridis_r", "Plasma_r", "Magma_r", "Inferno_r", "Cividis_r"]
-                    _hcmap_opts = ["RdBu_r", "Spectral_r", "Coolwarm", "RdYlBu_r"]
+                    _hcmap_opts = ["RdBu_r", "Spectral_r", "RdGy_r", "RdYlBu_r"]      # all valid Plotly colour scales
                     enr_cmap = st.selectbox(ui("Enrichment Scale", lang), _ecmap_opts, index=_ecmap_opts.index(st.session_state.get("enr_cmap", "Viridis_r")), key=f"viz_ecmap_{key_suffix}")
-                    hm_cmap = st.selectbox(ui("Heatmap Scale", lang), _hcmap_opts, index=_hcmap_opts.index(st.session_state.get("hm_cmap", "RdBu_r")), key=f"viz_hcmap_{key_suffix}")
+                    hm_cmap = st.selectbox(ui("Heatmap Scale", lang), _hcmap_opts, index=_hcmap_opts.index(st.session_state.get("hm_cmap")) if st.session_state.get("hm_cmap") in _hcmap_opts else 0, key=f"viz_hcmap_{key_suffix}")
                     st.session_state["enr_cmap"] = enr_cmap
                     st.session_state["hm_cmap"] = hm_cmap
             return sel_font, img_format, img_dpi, up_color, down_color, fig_width, fig_height, fig_font_sz
@@ -5723,7 +5739,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     "log1p": "log1p(CPM)-normalised",
                     "CPM":   "CPM-normalised",
                     "TPM":   "TPM-normalised",
-                    "VST":   "VST-normalised",
+                    "VST":   "log1p(CPM)-normalised (VST unavailable)" if st.session_state.get("_vst_fallback") else "VST-normalised",
                 }
                 _hm_norm_label = _hm_norm_label_map.get(
                     st.session_state.get("norm_method", "log1p"), "normalised"
@@ -5731,7 +5747,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                 fig_h = px.imshow(
                     hm_z,
                     aspect="auto",
-                    color_continuous_scale="RdBu_r",
+                    color_continuous_scale=st.session_state.get("hm_cmap", "RdBu_r"),
                     color_continuous_midpoint=0,
                     template=plotly_template,
                     title=f"Top {top_n_h} genes by padj — Z-scored {_hm_norm_label} counts",
@@ -5807,7 +5823,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     "log1p": "log1p(CPM)",
                     "CPM":   "CPM",
                     "TPM":   "TPM",
-                    "VST":   "VST-normalized counts",
+                    "VST":   "log1p(CPM) (VST unavailable)" if st.session_state.get("_vst_fallback") else "VST-normalized counts",
                 }
                 _y_label = _norm_label_map.get(
                     st.session_state.get("norm_method", "log1p"), "Normalized counts"
@@ -5853,7 +5869,7 @@ with tab_network:
                    "ID入力では遺伝子シンボルを使う濃縮・ネットワーク・TF・細胞組成解析は利用できません。"))
     elif st.session_state["deg_results"] is None:
         if _is_jp:
-            st.info("💡 **解析結果がありません**\n\nまずは **DEG** タブで差次発現解析（Analyze）を実行してください。")
+            st.info("💡 **解析結果がありません**\n\nまずは **DEG Analysis** タブで差次発現解析（Analyze）を実行してください。")
         else:
             st.info(ui("💡 **Empty State**\n\nPlease run differential expression analysis in the **DEG** tab first.", lang))
     else:
@@ -5894,9 +5910,9 @@ with tab_network:
             with st.container():
                 st.markdown("**" + ui("Analysis Plot Colors", lang) + "**")
                 _ecmap_opts = ["Viridis_r", "Plasma_r", "Magma_r", "Inferno_r", "Cividis_r"]
-                _hcmap_opts = ["RdBu_r", "Spectral_r", "Coolwarm", "RdYlBu_r"]
+                _hcmap_opts = ["RdBu_r", "Spectral_r", "RdGy_r", "RdYlBu_r"]      # all valid Plotly colour scales
                 enr_cmap = st.selectbox(ui("Enrichment Scale", lang), _ecmap_opts, index=_ecmap_opts.index(st.session_state.get("enr_cmap", "Viridis_r")), key="net_ecmap")
-                hm_cmap = st.selectbox(ui("Heatmap Scale", lang), _hcmap_opts, index=_hcmap_opts.index(st.session_state.get("hm_cmap", "RdBu_r")), key="net_hcmap")
+                hm_cmap = st.selectbox(ui("Heatmap Scale", lang), _hcmap_opts, index=_hcmap_opts.index(st.session_state.get("hm_cmap")) if st.session_state.get("hm_cmap") in _hcmap_opts else 0, key="net_hcmap")
                 st.session_state["enr_cmap"] = enr_cmap
                 st.session_state["hm_cmap"] = hm_cmap
 
@@ -6540,6 +6556,7 @@ This implementation does not estimate statistical confidence (no permutation-bas
                     counts_decon = st.session_state["counts_df"].copy()
                     counts_decon.index = counts_decon.index.str.strip()
                     ref_df_used.index = ref_df_used.index.str.strip()
+                    ref_df_used = ref_df_used[~ref_df_used.index.duplicated(keep="first")]   # a repeated reference gene breaks the fit
                     
                     common_genes = counts_decon.index.intersection(ref_df_used.index)
                     
@@ -6621,7 +6638,7 @@ This implementation does not estimate statistical confidence (no permutation-bas
         with nt_corr:
             if st.session_state.get("counts_df") is None:
                 if st.session_state.get("lang_display", "日本語") == "日本語":
-                    st.info("💡 **データがありません**\n\nまず **Upload** タブでデータをアップロードしてください。")
+                    st.info("💡 **データがありません**\n\nまず **アップロード** タブでデータをアップロードしてください。")
                 else:
                     st.info(ui("💡 **No data available**\n\nPlease upload data in the **Upload** tab first.", lang))
             else:

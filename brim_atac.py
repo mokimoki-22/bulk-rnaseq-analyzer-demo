@@ -691,7 +691,9 @@ def standardize_chromosomes(df: pd.DataFrame, build: str) -> tuple[pd.DataFrame,
     if original.str.strip().eq("").any():
         raise CoordinateSystemError("Chromosome names must not be empty.")
     normalized = original.str.strip().str.replace(r"^chr", "", regex=True, flags=re.IGNORECASE)
-    normalized = normalized.mask(normalized.str.upper().eq("MT"), "M")
+    lowered = normalized.str.lower()
+    normalized = normalized.mask(lowered.isin(["x", "y"]), normalized.str.upper())
+    normalized = normalized.mask(lowered.isin(["m", "mt"]), "M")
     result["chrom"] = "chr" + normalized
     changed = result["chrom"] != original
     if "peak_id" in result and changed.any():
@@ -828,7 +830,7 @@ def read_peak_gene_mapping(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
     rows = []
     for _, values in raw.iterrows():
         peak = peak_rows.loc[str(values[peak_column])]
-        gene = str(values[gene_column])
+        gene = str(values[gene_column]).strip()
         evidence = "custom" if evidence_column is None else str(values[evidence_column])
         rows.append({
             "peak_id": peak["peak_id"], "chrom": peak["chrom"], "start": int(peak["start"]),
@@ -947,6 +949,21 @@ def merge_peak_gene_evidence(*edge_tables: pd.DataFrame) -> pd.DataFrame:
     combined["mapping_method"] = combined["mapping_method"].astype(str)
     combined["mapping_evidence_type"] = combined["mapping_evidence_type"].astype(str)
     merged = combined.drop_duplicates(key, keep="first").reset_index(drop=True)
+    if combined.duplicated(key, keep=False).any():
+        # Evidence for one peak-gene pair may come from several sources (user mapping, promoter, nearest TSS).  The
+        # first row is the representative, but fields it lacks (distance, strand, build) are filled from the others.
+        first_present = combined.groupby(key, sort=False, dropna=False).first()
+        indexed = merged.set_index(key)
+        indexed = indexed.fillna(first_present.reindex(indexed.index))
+        if "gene_symbol" in indexed:
+            symbols = combined.loc[combined["gene_symbol"].astype(str) != combined["gene_id"].astype(str)]
+            symbols = symbols.drop_duplicates(key).set_index(key)["gene_symbol"]
+            ids = indexed.index.get_level_values("gene_id").astype(str)
+            placeholder = indexed["gene_symbol"].astype(str).to_numpy() == ids.to_numpy()
+            better = symbols.reindex(indexed.index)
+            use = placeholder & better.notna().to_numpy()
+            indexed.loc[use, "gene_symbol"] = better[use].to_numpy()
+        merged = indexed.reset_index()[list(combined.columns)]
     methods = [[value] for value in merged["mapping_method"]]
     evidence = [[value] for value in merged["mapping_evidence_type"]]
     repeated = combined.loc[combined.duplicated(key, keep=False)]
