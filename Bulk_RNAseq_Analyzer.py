@@ -1746,8 +1746,8 @@ plotly_template = "plotly_dark" if (is_dark or is_ocean) else "plotly_white"
 _lang_str = st.session_state.get("lang_display", "日本語")
 font_map = {
     "日本語": ("Noto Sans JP", "https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap"),
-    "簡体": ("Noto Sans SC", "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap"),
-    "繁体": ("Noto Sans TC", "https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap"),
+    "简体": ("Noto Sans SC", "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap"),
+    "繁體": ("Noto Sans TC", "https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap"),
 }
 # デフォルト（英語・スペイン語等）は Inter を適用
 app_font_name = "Inter"
@@ -1939,7 +1939,8 @@ if st.session_state.get("upload_mode") is not None:
     if st.session_state.get("is_sample_data", False):
         _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
         if st.session_state.get("upload_mode") == "multi":
-            msg = ui('🧪 **Using Multi-Study Sample Data (Mouse, 18 samples, 3 studies) — Demo only**\n\nThis dataset is for demonstration purposes only. Expression patterns are artificially constructed and do not represent real experimental data or biological dispersion.', lang)
+            msg = ui('🧪 **Using Multi-Study Sample Data (Mouse, 18 samples, 3 studies) — Demo only**\n\nThis dataset is for demonstration purposes only. Expression patterns are artificially constructed and do not represent real experimental data or biological dispersion.', lang,
+                '🧪 **複数Study用サンプルデータを使用中（マウス、18サンプル、3 Study）— デモ専用**\n\nこのデータセットはデモ用です。発現パターンは人工的に作成されており、実際の実験データや生物学的なばらつきを表すものではありません。')
         else:
             msg = ui('🧪 **Using Sample Data (Mouse, 12 samples, 3 groups) — Demo only**\n\nThis dataset is for demonstration purposes only. Expression patterns are artificially constructed and do not represent real experimental data or biological dispersion.', lang, '🧪 **サンプルデータを使用中 (Mouse, 12 samples, 3 groups)**\n\nこのデータは機能デモ専用です。遺伝子発現パターンは人工的に設定されており、実際の実験データを代表するものではありません。')
         st.warning(msg)
@@ -5326,7 +5327,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
                             key="ia_term_sel"
                         )
                         st.caption(
-                            ui('📌 Showing: `{value_0}`  \nEach term represents the interaction effect at a different level of the variable.', lang, '📌 現在表示中: `{value_0}`  \n各項は異なる年齢水準での交互作用効果を表します。', value_0=_selected_term)
+                            ui('📌 Showing: `{value_0}`  \nEach term represents the interaction effect at a different level of the variable.', lang, '📌 現在表示中: `{value_0}`  \n各項は変数の異なる水準での交互作用効果を表します。', value_0=_selected_term)
                         )
                         _res_show = _ia_all_terms.get(_selected_term, st.session_state["ia_results"])
                     else:
@@ -5719,7 +5720,7 @@ with tab_viz, tab_guard():
                     st.markdown("""
 Volcano Plot は log2FoldChange（x軸）と統計的有意性 −log10(padj)（y軸）を同時に示します。右上が有意な上昇発現、左上が有意な下降発現です。
 
-- 縦・横の破線がそれぞれ padj 閾値・LFC 閾値を示します
+- 横の破線が padj 閾値、縦の破線が LFC 閾値を示します
 - 遺伝子検索で特定の遺伝子を星印でハイライトできます
 - 点をホバーすると遺伝子名・統計値を確認できます
 """)
@@ -6346,7 +6347,7 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
 
 **CollecTRI** は実験的に検証されたTF-標的遺伝子の相互作用を収録したデータベースです。エビデンスの質が高い一方、収録TF数は少ない傾向があります。
 
-**DoRothEA** はconfidence levelによってフィルタリングできるデータベースです。Aが最も厳格で実験的証拠に基づき、B→C→Dの順に予測ベースの低信頼性インタラクションが含まれます。なお、マウスデータに対するDoRothEAのカバレッジはCollecTRIと比較して限定的です。結果のTF数が少ない場合はConfidence levelをABCまで幅げることを検討してください。
+**DoRothEA** はconfidence levelによってフィルタリングできるデータベースです。Aが最も厳格で実験的証拠に基づき、B→C→Dの順に予測ベースの低信頼性インタラクションが含まれます。なお、マウスデータに対するDoRothEAのカバレッジはCollecTRIと比較して限定的です。結果のTF数が少ない場合はConfidence levelをABCまで広げることを検討してください。
 
 **ULM（univariate linear model）** は各TFを独立に評価し、高速で解釈しやすい結果が得られます。  
 **MLM（multivariate linear model）** は全TFを同時にモデル化し、TF間の共線性を考慮したより保守的な推定が可能です。
@@ -7006,7 +7007,7 @@ with tab_meta, tab_guard():
 
             if len(_keep) == 0:
                 st.warning(
-                    ui('No genes met the specified criteria.', lang, '指定された条件で有意な遙伝子が見つかりませんでした。')
+                    ui('No genes met the specified criteria.', lang, '指定された条件で有意な遺伝子が見つかりませんでした。')
                 )
             else:
                 _lfc_filt = _lfc_mat.loc[_keep]

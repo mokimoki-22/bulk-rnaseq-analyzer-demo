@@ -146,3 +146,19 @@ def test_exported_csv_uses_lf_line_endings_on_every_platform():
 def test_single_group_assignment_does_not_claim_the_data_is_ready():
     app = _sample_app()
     assert any("Data ready" in s.value for s in app.success)
+
+
+@pytest.mark.parametrize("english", [
+    "Showing log1p(CPM) instead of TPM.",
+    "Only one group has samples. Assign samples to at least two groups before running DEG.",
+    "Invalid reference file: {error}",
+])
+def test_new_round10_messages_have_japanese_text(english):
+    import i18n
+    shown = i18n.ui(english, "ja", error="x") if "{" in english else i18n.ui(english, "ja")
+    assert shown != english.replace("{error}", "x")
+
+
+def test_zh_fonts_match_the_language_selector_labels():
+    source = APP.read_text(encoding="utf-8")
+    assert '"简体": ("Noto Sans SC"' in source and '"繁體": ("Noto Sans TC"' in source

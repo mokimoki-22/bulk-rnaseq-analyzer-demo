@@ -241,4 +241,13 @@ JA_UI_FALLBACK = {
     'Group Colors': '群の色',
     'Download consensus heatmap': 'コンセンサスヒートマップをダウンロード',
     '✅ Coefficient: {coefficient}': '✅ 係数: {coefficient}',
+    'Gene ID mapping matched {mapped} of {total} unique IDs in {name}; unmapped IDs were kept as they are, so symbol-based steps (KEGG/GO, TF activity, integration) may find few genes. Check your connection and Load again.': '{name} の一意なID {total} 個のうち {mapped} 個だけがマッピングされました。マッピングされなかったIDはそのまま残るため、symbolを使う解析（KEGG/GO、TF活性、統合）で見つかる遺伝子が少なくなることがあります。接続を確認してもう一度「Load」してください。',
+    'Showing log1p(CPM) instead of TPM.': 'TPMの代わりにlog1p(CPM)を表示します。',
+    'Only one group has samples. Assign samples to at least two groups before running DEG.': 'サンプルがある群が1つだけです。DEGの実行前に、少なくとも2つの群にサンプルを割り当ててください。',
+    '{failed} of {total} contrasts failed': '{total}件中{failed}件の比較が失敗しました',
+    'Batch contrast failed and is not in the results: {name} ({error})': '一括実行で失敗した比較（結果には含まれません）: {name}（{error}）',
+    'DoRothEA returned fewer than 5 TFs for this dataset. This is expected for mouse data — consider expanding the confidence level (e.g. ABC) or using CollecTRI results as the primary reference.': 'このデータではDoRothEAが返したTFが5個未満でした。マウスデータでは想定どおりです。confidence levelを広げる（例: ABC）か、CollecTRIの結果を主な参照にしてください。',
+    'Invalid reference file: {error}': '参照ファイルが不正です: {error}',
+    "No cell type could be scored: fewer than 2 marker genes matched for every cell type. Check that gene names are mouse symbols such as 'Cd8a'.": "どの細胞型も採点できませんでした（すべての細胞型でマーカー遺伝子が2個未満しか一致しません）。遺伝子名が 'Cd8a' のようなマウスのsymbolか確認してください。",
+    'Cell types not scored (fewer than 2 marker genes found in your data): {names}': '採点できなかった細胞型（データ中のマーカー遺伝子が2個未満）: {names}',
 }
