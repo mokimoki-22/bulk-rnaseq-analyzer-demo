@@ -31,7 +31,7 @@ def mapping_response(genes, status=200):
 
 
 @pytest.mark.parametrize("failure", ["timeout", "http", "json", "object", "entry", "symbol"])
-def test_mapping_failure_is_journaled_before_request_and_on_cache_hit(monkeypatch, failure):
+def test_mapping_failure_is_journaled_before_request_and_retried(monkeypatch, failure):
     module = importlib.import_module("Bulk_RNAseq_Analyzer")
     response = mapping_response(["gene"])
     if failure == "http":
@@ -62,12 +62,13 @@ def test_mapping_failure_is_journaled_before_request_and_on_cache_hit(monkeypatc
     assert event["requests"][0]["outcome"] == "failed"
     assert event["requests"][0]["http_status"] == (None if failure == "timeout" else response.status_code)
     assert "do not store" not in json.dumps(event)
+    # A failed lookup is not cached: the user's retry must reach the network again (round 10, rho #3).
     assert module.run_online_mapping(["gene"], "mouse") == {}
-    cached = st.session_state["external_service_history"][1]
-    assert cached["lookup_outcome"] == "failed"
-    assert cached["access"] == "cache"
-    assert cached["requests"] == []
-    mocked.assert_called_once()
+    retry = st.session_state["external_service_history"][1]
+    assert retry["lookup_outcome"] == "failed"
+    assert retry["access"] == "network"
+    assert len(retry["requests"]) == 1
+    assert mocked.call_count == 2
 
 
 def test_partial_mapping_and_failed_later_chunk_keep_all_attempts(monkeypatch):

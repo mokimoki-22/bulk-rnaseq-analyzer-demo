@@ -291,6 +291,7 @@ _DATA_RESULT_DEFAULTS = {
     "rna_contrast": None,
     "batch_deg_results": {},
     "batch_deg_provenance": {},
+    "batch_deg_failures": [],
     "enr_kegg": None,
     "enr_go": None,
     "gsea_results": None,
@@ -311,6 +312,27 @@ _DATA_RESULT_DEFAULTS = {
     "custom_gene_list": [],
     "lfc_meta_matrix": None,
 }
+
+
+class TabHalt(BaseException):
+    """Stops the rest of ONE tab's code (like st.stop) without blanking the tabs that follow it."""
+
+
+import contextlib
+
+
+@contextlib.contextmanager
+def tab_guard():
+    try:
+        yield
+    except TabHalt:
+        pass
+
+
+def short_error(error, limit=240):
+    """One line of an exception for the user: no traceback, no multi-line library dump."""
+    text = " ".join(str(error).split()) or type(error).__name__
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
 def reset_data_results():
@@ -576,12 +598,26 @@ def service_lookup(event, cached_lookup, *args, **kwargs):
     try:
         value, outcome = cached_lookup(*args, _event=event, **kwargs)
         event["lookup_outcome"] = outcome
+        if outcome == "failed":
+            cached_lookup.clear()          # a failed lookup must not be served from the cache when the user retries
         return value
     except Exception as error:
         event.update(lookup_outcome="failed", error_type=type(error).__name__)
         raise
     finally:
         event["access"] = "network" if event["requests"] else "cache"
+
+
+def show_id_mapping_notice():
+    """Persistent warning (it survives st.rerun) when online ID mapping left IDs unmapped."""
+    for entry in st.session_state.get("rna_id_mapping") or []:
+        if entry.get("method") != "mygene.info":
+            continue
+        total, matched = entry.get("unique_ids"), entry.get("matched_ids")
+        if total and matched is not None and matched < total:
+            st.warning(ui("Gene ID mapping matched {mapped} of {total} unique IDs in {name}; unmapped IDs were kept as they are, "
+                          "so symbol-based steps (KEGG/GO, TF activity, integration) may find few genes. Check your connection and Load again.",
+                          lang, mapped=matched, total=total, name=md_text(entry.get("file_name", ""))))
 
 
 def get_string_network_img(gene_list, species_id, limit=30, flavor="confidence", *, event=None):
@@ -722,17 +758,24 @@ def normalize_counts(counts_df, method="log1p", gene_lengths=None):
     elif method == "TPM":
         import streamlit as st
 
+        def _tpm_unavailable():
+            st.session_state["_tpm_fallback"] = True          # figures must say log1p(CPM), not TPM
+            _lib = counts_df.sum(axis=0)
+            return np.log1p(counts_df.div(_lib, axis=1) * 1e6)
+
+        st.session_state["_tpm_fallback"] = False
         if gene_lengths is not None:
             try:
                 gene_lengths = prepare_gene_lengths(gene_lengths)
             except ValueError as _length_error:
-                st.error(ui("Invalid gene length data: {error}", lang, error=_length_error))
-                st.stop()
+                st.error(ui("Invalid gene length data: {error}", lang, error=_length_error) + " "
+                         + ui("Showing log1p(CPM) instead of TPM.", lang))
+                return _tpm_unavailable()
             common_genes = counts_df.index.intersection(gene_lengths.index)
 
             if len(common_genes) == 0:
                 st.error(ui("⛔ Gene IDs in counts data and gene length data do not match. TPM calculation was stopped.", lang))
-                st.stop()
+                return _tpm_unavailable()
 
             # 遺伝子の欠落を検出して警告
             _n_total_genes = len(counts_df.index)
@@ -754,8 +797,9 @@ def normalize_counts(counts_df, method="log1p", gene_lengths=None):
             return rpk.div(scaling_factor, axis=1)
 
         else:
-            st.error(ui("⛔ Gene length data is required for TPM calculation. Please provide gene length data in the Upload tab.", lang))
-            st.stop()
+            st.error(ui("⛔ Gene length data is required for TPM calculation. Please provide gene length data in the Upload tab.", lang) + " "
+                     + ui("Showing log1p(CPM) instead of TPM.", lang))
+            return _tpm_unavailable()
     elif method == "VST":
         import streamlit as st
         try:
@@ -1392,6 +1436,8 @@ def collect_all_results():
                 "log2fc_inverted": False,
             }
         settings["rna"]["batch_contrasts"] = batch_details
+    if st.session_state.get("batch_deg_failures") and settings["rna"] is not None:
+        settings["rna"]["batch_failed_contrasts"] = list(st.session_state["batch_deg_failures"])
     if inputs["rna"] is None and "0.1_Raw_Counts.csv" in files:
         inputs["rna"] = {
             "source_mode": "count_matrix",
@@ -3287,7 +3333,7 @@ tab_upload, tab_deg, tab_multiomics, tab_viz, tab_network, tab_meta, tab_export,
 ])
 
 # TAB 1: UPLOAD
-with tab_upload:
+with tab_upload, tab_guard():
     _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
 
     # ── Mode initialisation ──────────────────────────────────────────────
@@ -3640,13 +3686,13 @@ with tab_upload:
                     st.session_state["metadata"] = None
                     st.session_state["conditions"] = []
                     st.error(ui("Group names must not be empty.", lang))
-                    st.stop()
+                    raise TabHalt
                 if len(set(gnames)) != len(gnames):
                     reset_data_results()
                     st.session_state["metadata"] = None
                     st.session_state["conditions"] = []
                     st.error(ui("Group names must be unique.", lang))
-                    st.stop()
+                    raise TabHalt
                 # Renaming a group must carry its samples along; otherwise the selectboxes fall back to group 1.
                 _previous_gnames = st.session_state.get("_previous_group_names")
                 if _previous_gnames and len(_previous_gnames) == len(gnames):
@@ -3735,10 +3781,10 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                         ]
                         if len(set(_extra_var_names)) != len(_extra_var_names):
                             st.error(ui("Additional variable names must be unique.", lang))
-                            st.stop()
+                            raise TabHalt
                         if _invalid_variable_names:
                             st.error(ui("Additional variable names must start with a letter or underscore, contain only letters, numbers, and underscores, and must not use reserved names such as condition or batch.", lang))
-                            st.stop()
+                            raise TabHalt
                         if any(_extra_var_names):
                             st.markdown(
                                 ui('**Enter values for each sample:**', lang, '**各サンプルの値を入力してください：**')
@@ -3811,14 +3857,15 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
 
                 if counts_to_use.empty:
                     st.error(ui("No genes remain after filtering. Relax the filtering settings before analysis.", lang))
-                    st.stop()
+                    raise TabHalt
 
                 _zero_library_qc = counts_to_use.columns[counts_to_use.sum(axis=0) <= 0].astype(str).tolist()
                 if _zero_library_qc:
                     st.error(ui("Samples with zero total counts cannot be analyzed: {samples}", lang,
                                 samples=", ".join(_zero_library_qc)))
-                    st.stop()
+                    raise TabHalt
 
+                show_id_mapping_notice()
                 if st.session_state["metadata"] is not None:
                     st.success("✅ " + (ui("Data ready! Please go to the 'DEG' tab to run analysis.", lang, 'データ準備完了！上の『DEG Analysis』タブに移動して解析を実行してください。')))
 
@@ -4043,20 +4090,20 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                 _study_names_for_load = [_cfg["name"].strip() for _cfg in _study_configs]
                 if any(not _name for _name in _study_names_for_load):
                     st.error(ui("Study names must not be empty.", lang))
-                    st.stop()
+                    raise TabHalt
                 if len(set(_study_names_for_load)) != len(_study_names_for_load):
                     st.error(ui("Study names must be unique.", lang))
-                    st.stop()
+                    raise TabHalt
                 for _cfg, _clean_study_name in zip(_study_configs, _study_names_for_load):
                     _clean_group_names = [_group.strip() for _group in _cfg["gnames"]]
                     if any(not _group for _group in _clean_group_names):
                         st.error(ui("Group names must not be empty in study {study}.", lang,
                                     study=_clean_study_name))
-                        st.stop()
+                        raise TabHalt
                     if len(set(_clean_group_names)) != len(_clean_group_names):
                         st.error(ui("Group names must be unique within study {study}.", lang,
                                     study=_clean_study_name))
-                        st.stop()
+                        raise TabHalt
                     _group_name_map = dict(zip(_cfg["gnames"], _clean_group_names))
                     _cfg["name"] = _clean_study_name
                     _cfg["gnames"] = _clean_group_names
@@ -4067,7 +4114,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                 _species_orgs = {_cfg["sp"]["org"] for _cfg in _study_configs}
                 if len(_species_orgs) != 1:
                     st.error(ui("All studies must use the same species for a combined analysis.", lang))
-                    st.stop()
+                    raise TabHalt
 
                 _all_counts = []
                 _all_meta   = []
@@ -4091,7 +4138,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                             _sts.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
                             st.error(ui("Invalid count matrix in {study}: {error}", lang,
                                         study=_cfg["name"], error=_input_error))
-                            st.stop()
+                            raise TabHalt
 
                         if _cfg["id_mode"] == "ensembl":
                             st.write(ui("🔗 Mapping Ensembl IDs for {study}...", lang, study=_cfg['name']))
@@ -4117,7 +4164,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                             _sts.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
                             st.error(ui("Invalid count matrix in {study}: {error}", lang,
                                         study=_cfg["name"], error=_input_error))
-                            st.stop()
+                            raise TabHalt
 
                         _meta_rows = {}
                         _sample_rename = {}
@@ -4136,7 +4183,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                             _sts.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
                             st.error(ui("Not all samples were assigned in study {study}.", lang,
                                         study=_cfg["name"]))
-                            st.stop()
+                            raise TabHalt
                         _cnt = _cnt.rename(columns=_sample_rename)
 
                         _meta_df = pd.DataFrame.from_dict(_meta_rows, orient="index")
@@ -4155,7 +4202,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     if _merged_counts.columns.duplicated().any() or _merged_meta.index.duplicated().any():
                         _sts.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
                         st.error(ui("Duplicate sample identifiers were detected after merging studies.", lang))
-                        st.stop()
+                        raise TabHalt
 
                     reset_data_results()
                     for _event in _load_services:
@@ -4200,10 +4247,11 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                 _meta_m["batch"].value_counts().rename_axis("Study").reset_index(name="Samples"),
                 width="stretch"
             )
+            show_id_mapping_notice()
             st.success("✅ " + (ui("Data ready! Please go to the 'DEG' tab to run analysis.", lang, 'データ準備完了！上の『DEG Analysis』タブに移動して解析を実行してください。')))
 
 # TAB 2: DEG
-with tab_multiomics:
+with tab_multiomics, tab_guard():
     st.checkbox(ui("Keep Ensembl gene IDs for multi-omics (experimental)", lang,
                    "統合解析用にEnsembl遺伝子IDを保持する（試験中）"),
                 key="p7_id_mode", on_change=p7_switch_id_mode,
@@ -4231,7 +4279,7 @@ with tab_multiomics:
             _render_integration_ui(lang)
 
 
-with tab_deg:
+with tab_deg, tab_guard():
     _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
     if st.session_state["counts_df"] is None:
         if _is_jp:
@@ -4449,6 +4497,7 @@ with tab_deg:
                 else:
                     _batch_results = {}
                     _batch_provenance = {}
+                    _batch_failures = []
                     _data_batch = active_counts_df()
                     st.session_state["analysis_log"] = [e for e in st.session_state["analysis_log"] if e["action"] != "Batch DEG"]
                     with st.status(ui("🎩 Running batch analysis for {count} pairs...", lang,
@@ -4468,17 +4517,28 @@ with tab_deg:
                                 st.write(f"✅ {md_text(_bt)} vs {md_text(_br)}: Up={_up}, Down={_dn}")
                                 log_analysis("Batch DEG", f"Contrast: {_bt} vs {_br}, padj threshold {padj_t}, |log2FC| threshold {lfc_t}, Up: {_up}, Down: {_dn}")
                             except Exception as _be:
-                                st.write(f"❌ {md_text(_bt)} vs {md_text(_br)}: {md_text(_be)}")
-                        _batch_status.update(label=ui("Done", lang, "完了"), state="complete", expanded=False)
+                                _batch_failures.append({"contrast": f"{_bt}_vs_{_br}", "error": short_error(_be)})
+                                st.write(f"❌ {md_text(_bt)} vs {md_text(_br)}: {md_text(short_error(_be))}")
+                                log_analysis("Batch DEG", f"FAILED: {_bt} vs {_br}: {short_error(_be)}")
+                        if _batch_failures:
+                            _batch_status.update(label=ui("{failed} of {total} contrasts failed", lang, failed=len(_batch_failures),
+                                                          total=len(_selected_pairs)), state="error", expanded=True)
+                        else:
+                            _batch_status.update(label=ui("Done", lang, "完了"), state="complete", expanded=False)
 
-                    st.session_state["batch_deg_results"] = _batch_results
-                    st.session_state["batch_deg_provenance"] = _batch_provenance
+                    st.session_state["batch_deg_failures"] = _batch_failures
+                    if _batch_results:                                  # an all-failed run keeps the previous results
+                        st.session_state["batch_deg_results"] = _batch_results
+                        st.session_state["batch_deg_provenance"] = _batch_provenance
                     st.session_state["lfc_meta_matrix"] = None
                     st.session_state["venn_deg_sets"] = None
                     st.session_state["venn_v_sel"] = None
                     st.session_state["venn_enr_kegg"] = None
                     st.session_state["venn_enr_go"] = None
 
+            for _failed in st.session_state.get("batch_deg_failures") or []:
+                st.error(ui("Batch contrast failed and is not in the results: {name} ({error})", lang,
+                            name=md_text(_failed["contrast"]), error=md_text(_failed["error"])))
             if st.session_state.get("batch_deg_results"):
                 st.markdown("---")
                 if _is_jp:
@@ -4541,10 +4601,6 @@ with tab_deg:
                                 _upset_sets[_cn] = _genes
                             
                             # BUG FIX: バグ③
-                            if not _upset_sets or all(len(v)==0 for v in _upset_sets.values()):
-                                st.warning(ui('No DEGs found with current thresholds.', lang, '共通DEGが見つかりませんでした。'))
-                                st.stop()
-
                             # Collect all genes with their membership
                             _all_genes = sorted(set.union(*_upset_sets.values()) if _upset_sets else set())
                             _memberships = [
@@ -5097,7 +5153,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
                                 st.error(
                                     ui("⛔ Could not convert '{value_0}' to numeric. Switch to Categorical mode or ensure all values are numbers.", lang, '⛔ 「{value_0}」を数値に変換できませんでした。カテゴリ変数モードに切り替えるか、値を数値にしてください。', value_0=_ia_var)
                                 )
-                                st.stop()
+                                raise TabHalt
                         else:
                             # カテゴリ変数：参照水準を明示的に指定してCategorical型に変換
                             # pandas Categorical の categories の最初の要素が参照水準になる
@@ -5144,7 +5200,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
                                 st.error(
                                     ui('⛔ Could not retrieve design matrix coefficient names.', lang, '⛔ デザイン行列の係数名を取得できませんでした。')
                                 )
-                                st.stop()
+                                raise TabHalt
 
                             st.write("🔍 利用可能な係数名 / Available coefficients:")
                             st.code("\n".join(_all_coef_names))
@@ -5172,7 +5228,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
                                 st.error(
                                     ui('⛔ No interaction term coefficients found. Available coefficients: {value_0}', lang, '⛔ 交互作用項の係数が見つかりませんでした。利用可能な係数: {value_0}', value_0=_all_coef_names)
                                 )
-                                st.stop()
+                                raise TabHalt
 
                             # 各交互作用項を個別に検定
                             _ia_results_dict = {}
@@ -5199,7 +5255,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
                                 st.error(
                                     ui('⛔ All interaction term tests failed.', lang, '⛔ 全ての交互作用項の検定に失敗しました。')
                                 )
-                                st.stop()
+                                raise TabHalt
 
                             # 全項の結果を保存
                             # 表示用の代表結果：項が1つならそのまま、複数なら最初の項を代表とする
@@ -5514,7 +5570,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
 
 
 # TAB 3: VISUALIZATION
-with tab_viz:
+with tab_viz, tab_guard():
     _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
     if st.session_state["deg_results"] is None:
         if _is_jp:
@@ -5738,7 +5794,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                 _hm_norm_label_map = {
                     "log1p": "log1p(CPM)-normalised",
                     "CPM":   "CPM-normalised",
-                    "TPM":   "TPM-normalised",
+                    "TPM":   "log1p(CPM)-normalised (TPM unavailable)" if st.session_state.get("_tpm_fallback") else "TPM-normalised",
                     "VST":   "log1p(CPM)-normalised (VST unavailable)" if st.session_state.get("_vst_fallback") else "VST-normalised",
                 }
                 _hm_norm_label = _hm_norm_label_map.get(
@@ -5822,7 +5878,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                 _norm_label_map = {
                     "log1p": "log1p(CPM)",
                     "CPM":   "CPM",
-                    "TPM":   "TPM",
+                    "TPM":   "log1p(CPM) (TPM unavailable)" if st.session_state.get("_tpm_fallback") else "TPM",
                     "VST":   "log1p(CPM) (VST unavailable)" if st.session_state.get("_vst_fallback") else "VST-normalized counts",
                 }
                 _y_label = _norm_label_map.get(
@@ -5862,7 +5918,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                                        img_gp, file_name_gp, key="dl_gp_btn")
 
 # TAB 4: NETWORK
-with tab_network:
+with tab_network, tab_guard():
     _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
     if st.session_state.get("p7_id_mode", False):
         st.info(ui("Gene-symbol enrichment, networks and TF/deconvolution are unavailable for ID input.", lang,
@@ -5970,6 +6026,7 @@ with tab_network:
                 st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'LFC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「LFC threshold」を小さく（例: 0.5）、「padj threshold」を大きく（例: 0.1）してから再実行してみてください。')))
             _kegg_disabled = (_deg_res_ctrl is None or _n_sig_degs == 0)
             if st.button(ui("Fetch Pathways", lang), type="primary", disabled=_kegg_disabled):
+                st.session_state["enr_kegg"] = None            # a failed or empty fetch must not leave the previous table on screen
                 try:
                     res_deg = st.session_state["deg_results"]
                     if direction_k == "up":
@@ -5990,6 +6047,7 @@ with tab_network:
                                 st.session_state["sp"]["gene_sets_kegg"],
                                 active_counts_df().index.tolist(),
                             )
+                        st.session_state["enr_kegg_direction"] = direction_k
                         log_analysis("KEGG Run", f"Direction: {direction_k}, Genes: {len(sig_genes)}")
                 except Exception as e: st.error(ui("KEGG error: {error}", lang, error=e))
             
@@ -6002,7 +6060,7 @@ with tab_network:
                     pt_k = st.selectbox(t("plot_type", lang), ["bar", "dot"], format_func=lambda _i: t("bar_plot" if _i == "bar" else "dot_plot", lang), key="k_pt")
                 
                 df = st.session_state["enr_kegg"].head(top_n_k)
-                _direction_k_label = _gene_set_filter_labels[direction_k]
+                _direction_k_label = _gene_set_filter_labels.get(st.session_state.get("enr_kegg_direction"), "")
                 if pt_k == "bar":
                     fig = px.bar(df, x='Combined Score', y='Term', orientation='h', title=f"Top {top_n_k} KEGG ({_direction_k_label})",
                                  color='Adjusted P-value', color_continuous_scale=st.session_state.get("enr_cmap", "Viridis_r"), template=plotly_template)
@@ -6056,6 +6114,7 @@ with tab_network:
                 st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'LFC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「LFC threshold」を小さく（例: 0.5）、「padj threshold」を大きく（例: 0.1）してから再実行してみてください。')))
             _go_disabled = (_deg_res_ctrl is None or _n_sig_degs == 0)
             if st.button(ui("Fetch GO Terms", lang), type="primary", disabled=_go_disabled):
+                st.session_state["enr_go"] = None            # a failed or empty fetch must not leave the previous table on screen
                 try:
                     res_deg = st.session_state["deg_results"]
                     if direction_g == "up":
@@ -6076,6 +6135,7 @@ with tab_network:
                                 st.session_state["sp"]["gene_sets_go"],
                                 active_counts_df().index.tolist(),
                             )
+                        st.session_state["enr_go_direction"] = direction_g
                         log_analysis("GO Run", f"Direction: {direction_g}, Genes: {len(sig_genes)}")
                 except Exception as e: st.error(ui("GO error: {error}", lang, error=e))
             
@@ -6088,7 +6148,7 @@ with tab_network:
                     pt_g = st.selectbox(t("plot_type", lang), ["bar", "dot"], format_func=lambda _i: t("bar_plot" if _i == "bar" else "dot_plot", lang), key="g_pt")
                 
                 df = st.session_state["enr_go"].head(top_n_g)
-                _direction_g_label = _gene_set_filter_labels[direction_g]
+                _direction_g_label = _gene_set_filter_labels.get(st.session_state.get("enr_go_direction"), "")
                 if pt_g == "bar":
                     fig = px.bar(df, x='Combined Score', y='Term', orientation='h', title=f"Top {top_n_g} GO ({_direction_g_label})",
                                  color='Adjusted P-value', color_continuous_scale=st.session_state.get("enr_cmap", "Viridis_r"), template=plotly_template)
@@ -6288,6 +6348,9 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
             if _tf_disabled:
                 st.warning("⚠️ " + (ui('Please run DEG analysis first.', lang, '先にDEG解析を実行してください。')))
             if st.button(ui("Estimate TF Activity", lang), type="primary", disabled=_tf_disabled):
+                for _stale_tf in ("tf_collectri", "tf_collectri_meta", "tf_dorothea"):
+                    st.session_state[_stale_tf] = None            # a failed re-run must not leave the old method's results exportable
+                st.session_state["tf_run_notes"] = []
                 try:
                     sp_org   = st.session_state.get("sp", {}).get("org", "hsa")
                     organism = "human" if sp_org == "hsa" else "mouse"
@@ -6321,11 +6384,13 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                             if actual == "ULM fallback"
                         ]
                         if fallback_resources:
-                            st.warning(ui(
+                            _fallback_note = ui(
                                 "MLM could not uniquely estimate some TFs in {resources}; BRIM safely used ULM for those network results.",
                                 lang,
                                 resources=", ".join(fallback_resources),
-                            ))
+                            )
+                            st.warning(_fallback_note)
+                            st.session_state["tf_run_notes"].append(_fallback_note)      # survives the st.rerun() below
                         
                         status.update(label="✅ TF Activity Estimation Complete!", state="complete", expanded=False)
 
@@ -6357,6 +6422,8 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
 
             # — Results
             if st.session_state["tf_collectri"] is not None:
+                for _tf_note in st.session_state.get("tf_run_notes") or []:
+                    st.warning(_tf_note)
                 acts_c = st.session_state["tf_collectri"]
                 acts_d = st.session_state["tf_dorothea"]
                 res_c_tab, res_d_tab, res_cons_tab = st.tabs([ui("CollecTRI", lang), ui("DoRothEA", lang), ui("Consensus", lang)])
@@ -6525,6 +6592,15 @@ This implementation does not estimate statistical confidence (no permutation-bas
                             else:
                                 scores[cell_type] = np.nan
                         ciber_df = pd.DataFrame(scores, index=counts_decon.columns)
+                        _unscored = [c for c in ciber_df.columns if ciber_df[c].isna().all()]
+                        ciber_df = ciber_df.drop(columns=_unscored)
+                        if ciber_df.shape[1] == 0:
+                            st.session_state["ciber_results"] = None
+                            st.error(ui("No cell type could be scored: fewer than 2 marker genes matched for every cell type. "
+                                        "Check that gene names are mouse symbols such as 'Cd8a'.", lang))
+                            raise TabHalt
+                        st.session_state["decon_unscored"] = _unscored
+                        st.session_state["decon_result_ref"] = ref_choice
                         st.session_state["ciber_results"] = ciber_df
                         log_analysis("Deconvolution", "Reference: mMCP-counter (mouse)")
                         st.rerun()
@@ -6540,13 +6616,13 @@ This implementation does not estimate statistical confidence (no permutation-bas
                                        cell_types=ref_df_used.shape[1]))
                         else:
                             st.error(ui("Reference file not found: {name}", lang, name=_ext_key))
-                            st.stop()
+                            raise TabHalt
 
 
                     else:
                         if ref_df_upload is None:
                             st.error(ui("Please upload a reference CSV first.", lang))
-                            st.stop()
+                            raise TabHalt
                         ref_df_upload.index = ref_df_upload.index.str.strip()
                         ref_df_used = ref_df_upload.astype(float)
 
@@ -6582,6 +6658,8 @@ This implementation does not estimate statistical confidence (no permutation-bas
                                 results[sample] = coefs
 
                         ciber_df = pd.DataFrame(results, index=ref_df_used.columns).T
+                        st.session_state["decon_unscored"] = []
+                        st.session_state["decon_result_ref"] = ref_choice
                         st.session_state["ciber_results"] = ciber_df
                         log_analysis("Deconvolution",
                                      f"Reference: {ref_choice}, genes overlap: {len(common_genes)}, normalize: {normalize}")
@@ -6593,7 +6671,10 @@ This implementation does not estimate statistical confidence (no permutation-bas
             # — Results
             if st.session_state["ciber_results"] is not None:
                 ciber_df = st.session_state["ciber_results"]
-                _is_builtin_res = st.session_state.get("decon_ref_choice", "").startswith("mMCP")
+                _is_builtin_res = st.session_state.get("decon_result_ref", st.session_state.get("decon_ref_choice", "")).startswith("mMCP")
+                if st.session_state.get("decon_unscored"):
+                    st.warning(ui("Cell types not scored (fewer than 2 marker genes found in your data): {names}", lang,
+                                  names=", ".join(map(str, st.session_state["decon_unscored"]))))
                 _res_label = "Relative scores" if _is_builtin_res else "Estimated fractions"
                 st.caption(ui("{label} for {samples} samples, {cell_types} cell types", lang,
                               label=_res_label, samples=ciber_df.shape[0], cell_types=ciber_df.shape[1]))
@@ -6716,7 +6797,7 @@ Visualize the correlation between two genes as a scatter plot. Displays Pearson 
                     st.info(ui('Please select two different genes for Gene A and Gene B.', lang, 'Gene A と Gene B に異なる遺伝子を選択してください。/ Please select two different genes.'))
 
 # TAB 5: META-ANALYSIS
-with tab_meta:
+with tab_meta, tab_guard():
     _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
     _batch = st.session_state.get("batch_deg_results", {})
     _batch_provenance = st.session_state.get("batch_deg_provenance", {})
