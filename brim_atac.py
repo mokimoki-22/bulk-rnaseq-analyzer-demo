@@ -712,10 +712,12 @@ def standardize_chromosomes(df: pd.DataFrame, build: str) -> tuple[pd.DataFrame,
         if not {"start", "end"}.issubset(result.columns):
             raise CoordinateSystemError("start and end are required to update peak_id during chromosome conversion.")
         result["original_peak_id"] = result["peak_id"]
-        result["peak_id"] = (
-            result["chrom"] + ":" + result["start"].astype(str)
-            + "-" + result["end"].astype(str)
-        )
+        # Only coordinate-style identifiers (chr1:100-200) follow the chromosome rename; a user's own IDs
+        # ("peak_1") are kept, so a mapping file keyed by them still matches.
+        coordinate_style = result["peak_id"].astype(str).str.match(PEAK_PATTERN)
+        rebuilt = (result["chrom"] + ":" + result["start"].astype(str)
+                   + "-" + result["end"].astype(str))
+        result["peak_id"] = result["peak_id"].where(~coordinate_style, rebuilt)
         if result["peak_id"].duplicated().any():
             raise CoordinateSystemError("Chromosome conversion produced duplicate peak_id values.")
     log = TransformLog("chromosome_names", bool(changed.any()), int(changed.sum()), len(result), 1.0,

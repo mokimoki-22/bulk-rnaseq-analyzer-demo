@@ -926,6 +926,9 @@ def clean_count_frame(frame):
     """Drop bookkeeping rows and annotation columns; return (frame, notes) with notes as (kind, [names])."""
     notes = []
     index_text = pd.Series([str(x).strip() for x in frame.index], index=frame.index)
+    blank_rows = ((index_text == "") & frame.isna().all(axis=1)).to_numpy()      # ",,," lines an Excel export appends
+    if blank_rows.any():
+        frame, index_text = frame.loc[~blank_rows], index_text.loc[~blank_rows]
     bookkeeping = index_text.str.match(_AGGREGATE_ROW_PATTERN).to_numpy()
     if bookkeeping.any():
         notes.append(("aggregate_rows", index_text[bookkeeping].tolist()))
@@ -991,7 +994,10 @@ def read_count_sample_names(file_obj, sep):
     if header.shape[1] < 2:
         raise ValueError("The count matrix must contain a gene column and at least one sample column.")
     sample_names = header.iloc[0, 1:].fillna("").astype(str).str.strip()
-    if (sample_names == "").any():
+    # Excel leaves empty trailing columns ("gene,s1,s2,"); they carry no data and are dropped when the rows are read.
+    while len(sample_names) and sample_names.iloc[-1] == "":
+        sample_names = sample_names.iloc[:-1]
+    if (sample_names == "").any() or not len(sample_names):
         raise ValueError("Sample names must not be empty.")
     if sample_names.duplicated().any():
         duplicates = sample_names[sample_names.duplicated()].tolist()
@@ -1025,7 +1031,8 @@ def read_csv_text_index(file_obj, sep, header="infer", skiprows=0):
         # Data rows with more fields than the header: pandas promotes the surplus leading field(s) to an implicit
         # index and shifts every column, so the gene column would silently turn into a "sample".
         raise ValueError("Data rows have more fields than the header (check the separator, "
-                         "decimal commas and quoting); the column layout does not match the header.")
+                         "decimal commas and quoting; a header without a gene-ID cell, as R write.table writes it, "
+                         "needs an empty first header cell); the column layout does not match the header.")
     frame = frame.set_index(frame.columns[0])
     if isinstance(frame.index.name, str) and frame.index.name.startswith("Unnamed:"):
         frame.index.name = None
@@ -1040,6 +1047,8 @@ def read_count_matrix_file(file_obj, sep):
     file_obj.seek(0)
     # A data row with more fields than the header makes pandas shift the columns
     # (the gene column would silently become a "sample").  Reject that shape.
+    empty_trailing = [c for c in frame.columns if str(c).startswith("Unnamed:") and frame[c].isna().all()]
+    frame = frame.drop(columns=empty_trailing)
     frame_names = [str(c).strip() for c in frame.columns]
     annotation = set(map(str, annotation_columns_in(frame_names)))
     if [name for name in frame_names if name not in annotation] != names:

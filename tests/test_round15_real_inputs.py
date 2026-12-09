@@ -157,3 +157,33 @@ def test_a_semicolon_file_loads_end_to_end():
     detect = _NS["detect_count_separator"]
     data = io.BytesIO(b"gene;s1;s2\nG1;1;2\nG2;3;4\n")
     assert prepare_count_matrix(read_count_matrix_file(data, detect(data, "counts.csv"))).loc["G2"].tolist() == [3, 4]
+
+
+def test_excel_trailing_empty_column_and_blank_lines_are_dropped():
+    frame = _frame("gene,s1,s2,\nG1,1,2,\nG2,3,4,\n,,,\n,,,\n")
+    assert list(frame.columns) == ["s1", "s2"] and list(frame.index) == ["G1", "G2"]
+    assert prepare_count_matrix(frame).shape == (2, 2)
+
+
+def test_a_real_empty_sample_name_is_still_rejected():
+    with pytest.raises(ValueError, match="Sample names must not be empty"):
+        _frame("gene,s1,,s3\nG1,1,2,3\n")
+
+
+def test_a_gene_row_with_no_name_but_counts_is_still_rejected():
+    with pytest.raises(ValueError, match="Gene names must not be empty"):
+        prepare_count_matrix(_frame("gene,s1,s2\n,1,2\nG2,3,4\n"))
+
+
+def test_r_write_table_header_gets_an_actionable_message():
+    with pytest.raises(ValueError, match="empty first header cell"):
+        _frame("s1\ts2\nG1\t1\t2\nG2\t3\t4\n", "\t")
+
+
+def test_custom_peak_ids_survive_chromosome_standardisation():
+    import brim_atac
+    frame = pd.DataFrame({"peak_id": ["peak_1", "1:30-40"], "chrom": ["1", "1"], "start": [10, 30], "end": [20, 40]})
+    result, _ = brim_atac.standardize_chromosomes(frame, "hg38")
+    assert result["peak_id"].tolist() == ["peak_1", "chr1:30-40"]
+    assert result["original_peak_id"].tolist() == ["peak_1", "1:30-40"]
+    assert result["chrom"].tolist() == ["chr1", "chr1"]
