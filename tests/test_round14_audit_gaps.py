@@ -69,3 +69,41 @@ def test_bed_export_text_is_exact_and_never_contains_untested_peaks():
     thresholds = {"padj": 0.05, "log2FoldChange": 1.0}
     assert brim_atac.export_peaks_as_bed(dar, "opening", thresholds) == "chr1\t10\t20\topen\n"
     assert brim_atac.export_peaks_as_bed(dar, "closing", thresholds) == "chr1\t30\t40\tclosed\n"
+
+
+def test_meta_analysis_padj_matches_fisher_combination_and_bh_with_direction_filter():
+    import numpy as np
+    from scipy import stats
+    from statsmodels.stats.multitest import multipletests
+    from rna_support import result_app
+    from test_rna_export import flagged_results
+
+    base = flagged_results()
+    genes = list(base.index)
+
+    def study(pvalues, lfcs):
+        frame = base.copy()
+        frame["pvalue"], frame["padj"], frame["log2FoldChange"] = pvalues, pvalues, lfcs
+        return frame
+
+    p_a = np.linspace(0.001, 0.2, len(genes))
+    p_b = np.linspace(0.3, 0.004, len(genes))
+    lfc_a = np.full(len(genes), 1.5)
+    lfc_b = np.full(len(genes), 1.2)
+    lfc_b[0] = -1.2                                           # one gene changes direction between the studies
+    a, b = study(p_a, lfc_a), study(p_b, lfc_b)
+    app = result_app(a)
+    app.session_state["batch_deg_results"] = {"sa": a, "sb": b}
+    app.session_state["batch_deg_provenance"] = {"sa": "A", "sb": "B"}
+    app.session_state["multi_study_names"] = ["A", "B"]
+    app.run()
+    app.button(key="meta_plot_btn").click().run()
+    assert not app.exception
+    matrix = app.session_state["lfc_meta_matrix"]
+
+    combined = np.array([stats.combine_pvalues([x, y], method="fisher")[1] for x, y in zip(p_a, p_b)])
+    expected = pd.Series(multipletests(combined, method="fdr_bh")[1], index=genes)
+    expected.iloc[0] = np.nan                                 # direction-inconsistent genes are not reported
+    got = matrix["meta_padj"].reindex(genes)
+    assert got.iloc[0] != got.iloc[0]
+    assert np.allclose(got.iloc[1:].to_numpy(float), expected.iloc[1:].to_numpy(float), rtol=1e-9)
