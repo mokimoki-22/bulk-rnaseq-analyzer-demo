@@ -393,12 +393,15 @@ def _read_delimited(text: str) -> tuple[list[str], list[tuple[int, list[str]]], 
     else:
         raise MotifImportError("Could not find a tab or comma in the header row. Save the file as CSV or TSV. / "
                                "ヘッダー行にタブもカンマも見つかりません。CSVまたはTSVで保存してください。")
-    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header: list[str] | None = None
     rows: list[tuple[int, list[str]]] = []
     skipped = 0
-    for fields in reader:
-        line_number = reader.line_num
+    try:
+        records = [(reader.line_num, fields) for fields in reader]
+    except csv.Error as error:
+        raise MotifImportError(f"The file could not be parsed as delimited text: {error} / 区切りテキストとして解析できません: {error}") from error
+    for line_number, fields in records:
         if not fields or all(not value.strip() for value in fields) or fields[0].startswith("#"):
             skipped += 1
             continue

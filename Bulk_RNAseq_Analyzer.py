@@ -495,6 +495,24 @@ def reset_threshold_dependent_results():
         st.session_state[key] = None
 
 
+def bh_over_combined(p_values, eligible):
+    """Benjamini-Hochberg over only the genes that were actually combined (a p-value and enough studies).
+
+    Genes without a combined p-value must not count towards the number of tests; they would inflate every padj.
+    """
+    padj = pd.Series(np.nan, index=p_values.index, dtype=float)
+    use = eligible.reindex(p_values.index).fillna(False).astype(bool) & p_values.notna()
+    if use.any():
+        padj[use] = multipletests(p_values[use], method="fdr_bh")[1]
+    return padj
+
+
+def log_analysis_replacing(action, details=""):
+    """Log an action whose earlier entries no longer describe what is exported (only the latest run is)."""
+    st.session_state["analysis_log"] = [entry for entry in st.session_state["analysis_log"] if entry["action"] != action]
+    log_analysis(action, details)
+
+
 def log_analysis(action, details=""):
     st.session_state["analysis_log"].append({"time": datetime.datetime.now().strftime("%H:%M:%S"), "action": action, "details": details})
 
@@ -778,7 +796,8 @@ def prepare_count_matrix(raw_df):
 
     if (values > np.iinfo(np.int64).max / 4).any():
         raise ValueError("Count values are too large to be raw read counts.")
-    counts_df = numeric.astype(np.int64)
+    # Round before casting: a value such as 2.9999999999 passes the near-integer check and must become 3, not 2.
+    counts_df = numeric.apply(lambda column: np.rint(column) if column.dtype.kind == "f" else column).astype(np.int64)
     if counts_df.index.duplicated().any():
         counts_df = counts_df.groupby(level=0, sort=False).sum()
     if counts_df.empty:
@@ -792,7 +811,7 @@ def prepare_count_matrix(raw_df):
 def read_count_sample_names(file_obj, sep):
     """Read and validate only the header row of a count matrix."""
     file_obj.seek(0)
-    header = pd.read_csv(file_obj, sep=sep, header=None, nrows=1, dtype=str)
+    header = pd.read_csv(file_obj, sep=sep, header=None, nrows=1, dtype=str, keep_default_na=False)
     file_obj.seek(0)
     if header.shape[1] < 2:
         raise ValueError("The count matrix must contain a gene column and at least one sample column.")
@@ -803,6 +822,19 @@ def read_count_sample_names(file_obj, sep):
         duplicates = sample_names[sample_names.duplicated()].tolist()
         raise ValueError("Duplicate sample names: " + ", ".join(duplicates))
     return sample_names.tolist()
+
+
+def friendly_file_error(error, lang):
+    """A readable message for the errors pandas raises on unreadable uploads, or None for any other exception."""
+    if isinstance(error, UnicodeDecodeError):
+        return ui("The file is not UTF-8 text. Re-save it as a UTF-8 CSV/TSV file and upload it again.", lang,
+                  "ファイルがUTF-8のテキストではありません。UTF-8のCSV/TSVで保存し直してアップロードしてください。")
+    if isinstance(error, pd.errors.EmptyDataError):
+        return ui("The file is empty.", lang, "ファイルが空です。")
+    if isinstance(error, pd.errors.ParserError):
+        return ui(f"The file could not be parsed (check the separator, quoting and that every row has the same number of fields): {error}", lang,
+                  f"ファイルを解析できません（区切り文字・引用符・各行の列数を確認してください）: {error}")
+    return None
 
 
 def read_csv_text_index(file_obj, sep, header="infer"):
@@ -1297,16 +1329,17 @@ def collect_all_results():
                 and st.session_state.get("sample_duplicate_gene_rows_merged", 0)):
             inputs["rna"]["duplicate_gene_rows_merged"] = st.session_state["sample_duplicate_gene_rows_merged"]
             inputs["rna"]["duplicate_gene_aggregation"] = "sum by gene identifier"
+        _filter_applied = bool(st.session_state.get("filter_enable", False)) and st.session_state.get("upload_mode") != "multi"
         settings["rna"] = {
             "lfc_threshold": st.session_state.get("lfc_t", 1.0),
             "padj_threshold": st.session_state.get("padj_t", 0.05),
             "normalization": st.session_state.get("norm_method", "log1p"),  # display/QC setting only
             "deg_normalization": "DESeq2 median-of-ratios size factors on raw counts (independent of the display setting)",
             "low_count_filtering": {
-                # The low-count filter is applied only in single-study mode.
-                "enabled": bool(st.session_state.get("filter_enable", False)) and st.session_state.get("upload_mode") != "multi",
-                "min_count": st.session_state.get("filter_min_count", 10),
-                "min_samples": st.session_state.get("filter_min_samples", 2),
+                # The low-count filter is applied only in single-study mode; unused widget values are not reported.
+                "enabled": _filter_applied,
+                "min_count": st.session_state.get("filter_min_count", 10) if _filter_applied else None,
+                "min_samples": st.session_state.get("filter_min_samples", 2) if _filter_applied else None,
             },
             "contrast": st.session_state.get("last_contrast", ""),
             "structured_contrast": st.session_state.get("rna_contrast"),
@@ -2082,6 +2115,8 @@ def _render_atac_annotation_controls(lang):
                     st.error(ui(f"Peak annotation failed: {error}", lang, f"peakの対応付けに失敗しました: {error}"))
                 elif isinstance(error, brim_atac.ATACError):
                     st.error(str(error))
+                elif (_file_message := friendly_file_error(error, lang)) is not None:
+                    st.error(_file_message)
                 else:
                     raise
 
@@ -2106,6 +2141,8 @@ def _render_atac_count_matrix_controls(uploaded_file, separator, lang):
             st.success(ui("Peak count matrix validated. Assign conditions below.", lang, "peak count matrixを検証しました。下で群を指定してください。"))
         except brim_atac.ATACError as error:
             st.error(str(error))
+        except (UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError) as error:
+            st.error(friendly_file_error(error, lang))
     counts = st.session_state.get("atac_counts_df")
     if counts is None:
         return
@@ -3622,7 +3659,7 @@ with tab_upload:
 
 **具体例：**
 - `age`（週齢・日齢） → 若いマウスと老齢マウスで薬の効き方が違う遺伝子を検出
-- `batch`（実験バッチ番号） → バッチ間のばらつきを交絡因子として統制
+- `sex`（性別） → 薬剤への応答が雄と雌で異なる遺伝子
 - `weight`（体重） → 体重依存的な発現変動を解析
 
 **設定方法：**
@@ -3638,7 +3675,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
 
 **Examples:**
 - `age` (weeks/days) → genes whose drug response differs between young and old mice
-- `batch` (experiment batch) → control for batch effects as a covariate
+- `sex` (male/female) → genes whose drug response differs between the sexes
 - `weight` (body weight) → detect weight-dependent expression changes
 
 **How to set up:**
@@ -3718,9 +3755,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     mask = (df >= thresh).sum(axis=1) >= m_samples
                     counts_to_use = df.loc[mask]
                     genes_removed = df.shape[0] - counts_to_use.shape[0]
-                    if st.session_state.get("last_filter_params") != (thresh, m_samples, counts_to_use.shape[0]):
-                        st.session_state["last_filter_params"] = (thresh, m_samples, counts_to_use.shape[0])
-                        log_analysis("Low-count filtering applied", f"Threshold: {thresh}, Min samples: {m_samples}, Genes removed: {genes_removed}")
+                    st.session_state["last_filter_params"] = (thresh, m_samples, counts_to_use.shape[0])
 
                 _filter_signature = (
                     bool(_filter_enabled),
@@ -3736,6 +3771,8 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                         st.warning(ui("Analysis results were cleared because the filtering settings changed.", lang))
                 st.session_state["active_filter_signature"] = _filter_signature
                 st.session_state["qc_filtered_df"] = counts_to_use
+                if _filter_enabled and not any(e["action"] == "Low-count filtering applied" for e in st.session_state["analysis_log"]):
+                    log_analysis("Low-count filtering applied", f"Threshold: {thresh}, Min samples: {m_samples}, Genes removed: {genes_removed}")
 
                 if st.session_state.get("filter_enable", False):
                     st.info(ui("Filtering: {before:,} → {after:,} genes ({removed:,} removed)", lang,
@@ -4284,6 +4321,8 @@ with tab_deg:
                             st.session_state["deg_results"] = res
                             st.session_state["last_contrast"] = f"{test} vs {ref}"
                             st.session_state["rna_contrast"] = {"reference": ref, "test": test}
+                            log_analysis_replacing("DEG", f"Contrast: {test} vs {ref}, padj threshold {padj_t}, |log2FC| threshold {lfc_t}, "
+                                                   f"Up: {int(up_mask(res, padj_t, lfc_t).sum())}, Down: {int(down_mask(res, padj_t, lfc_t).sum())}")
                             status.update(label="Analysis Complete!", state="complete", expanded=False)
                         st.balloons()
                         st.success("✅ " + (ui("Analysis complete! Check results in the 'Visualization' or 'Network' tab.", lang, '解析完了！『Visualization』または『Network』タブで結果を確認してください。')))
@@ -4368,6 +4407,7 @@ with tab_deg:
                     _batch_results = {}
                     _batch_provenance = {}
                     _data_batch = active_counts_df()
+                    st.session_state["analysis_log"] = [e for e in st.session_state["analysis_log"] if e["action"] != "Batch DEG"]
                     with st.status(ui("🎩 Running batch analysis for {count} pairs...", lang,
                                       count=len(_selected_pairs)), expanded=True) as _batch_status:
                         for _br, _bt in _selected_pairs:
@@ -4383,7 +4423,7 @@ with tab_deg:
                                 _up = int(up_mask(_res_batch, padj_t, lfc_t).sum())
                                 _dn = int(down_mask(_res_batch, padj_t, lfc_t).sum())
                                 st.write(f"✅ {_bt} vs {_br}: Up={_up}, Down={_dn}")
-                                log_analysis("Batch DEG", f"Contrast: {_bt} vs {_br}, Up: {_up}, Down: {_dn}")
+                                log_analysis("Batch DEG", f"Contrast: {_bt} vs {_br}, padj threshold {padj_t}, |log2FC| threshold {lfc_t}, Up: {_up}, Down: {_dn}")
                             except Exception as _be:
                                 st.write(f"❌ {_bt} vs {_br}: {_be}")
                         _batch_status.update(label="完了 / Done", state="complete", expanded=False)
@@ -6699,11 +6739,8 @@ with tab_meta:
 
         _integrated_p = _pval_mat.apply(_calc_meta_p, axis=1)
 
-        # BH補正は全遺伝子に対して先に適用する（FDR保証のため）
-        # NaN（Fisher法が計算できなかった遺伝子）は1.0として補正に含める
-        _integrated_p_filled = _integrated_p.fillna(1.0)
-        _, _meta_padj_all, _, _ = multipletests(_integrated_p_filled, method='fdr_bh')
-        _meta_padj_series = pd.Series(_meta_padj_all, index=_integrated_p.index)
+        # BH補正は実際に統合した遺伝子（統合p値があり、検出スタディ数が足りる遺伝子）だけを母数にする
+        _meta_padj_series = bh_over_combined(_integrated_p, _detected_in_n >= _min_studies)
 
         # 補正後に生物学的フィルタを適用
         # 方向が一致しない遺伝子・検出スタディ数が不足する遺伝子はNaNに設定
@@ -6753,11 +6790,8 @@ with tab_meta:
             )
             _meta_run = st.button(ui('Plot', lang, 'プロット'), key="meta_plot_btn", type="primary", use_container_width=True)
         
-        # BH補正は常に全遺伝子で先に行う（FDR保証のため）
-        # NaN（Fisher法が計算できなかった遺伝子）は1.0として補正に含める
-        _integrated_p_ui_filled = _integrated_p.fillna(1.0)
-        _, _meta_padj_all_ui, _, _ = multipletests(_integrated_p_ui_filled, method='fdr_bh')
-        _meta_padj_ui_series = pd.Series(_meta_padj_all_ui, index=_integrated_p.index)
+        # 母数は統合した遺伝子のみ（検出スタディ数の条件を含む）
+        _meta_padj_ui_series = bh_over_combined(_integrated_p, _detected_in_n >= _min_studies_ui)
 
         # 補正後に方向不一致・min_studies_uiの条件でNaN化（フィルタは補正後）
         _meta_padj_ui_series[~_direction_consistent] = np.nan

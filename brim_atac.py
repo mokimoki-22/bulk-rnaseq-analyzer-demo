@@ -235,7 +235,8 @@ def parse_peak_coordinates(index_or_columns: pd.Index | pd.Series | pd.DataFrame
             raise CoordinateSystemError("Invalid peak coordinate(s): " + ", ".join(bad))
         parsed.columns = ["chrom", "start", "end"]
         result = parsed
-    result["chrom"] = result["chrom"].astype(str).str.strip()
+    # A missing chromosome (empty cell or NA) must not become the text "nan".
+    result["chrom"] = result["chrom"].where(result["chrom"].notna(), "").astype(str).str.strip()
     for column in ("start", "end"):
         result[column] = pd.Series([_coordinate_integer(value, column)
                                     for value in result[column].to_numpy()],
@@ -330,6 +331,7 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
     numeric = _validated_counts(values)
     if not (numeric > 0).any(axis=0).all():
         raise PeakCountMatrixError("Every sample must have a positive library size.")
+    numeric.columns = [str(name).strip() for name in numeric.columns]      # same names as the RNA reader, so groups pre-fill
     result = pd.concat([coordinates, numeric.astype(np.int64).reset_index(drop=True)], axis=1)
     if result["peak_id"].duplicated().any():
         raise PeakCountMatrixError("Duplicate peak coordinates are not allowed.")
@@ -605,7 +607,9 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
             continue
         original = result[column]
         converted = pd.to_numeric(original, errors="coerce")
-        if (original.notna() & converted.isna()).any():
+        if pd.api.types.is_bool_dtype(original):
+            errors.append(f"{column} must be numeric when provided.")
+        elif (original.notna() & converted.isna()).any():
             errors.append(f"{column} must be numeric when provided.")
         result[column] = converted
     if result["chrom"].isna().any() or result["chrom"].astype(str).str.strip().eq("").any():
