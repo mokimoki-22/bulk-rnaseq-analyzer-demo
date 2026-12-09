@@ -116,6 +116,7 @@ count 10未満の除外です。選択方式、size factor、入力・除外・�
 
 ## 有意性の判定規則
 
+実装は `brim_significance.py` の1か所です。RNA側の集計・図・遺伝子リスト・メタ解析はすべてここを呼びます（アプリ内に比較式を直接書くとテストが失敗します）。
 BRIM全体（RNAの表示・集合解析、ATAC、統合、TF、motif）で同じ規則を使います: **padj < 閾値** かつ **|log2FC| >= 閾値**（log2FC = 0 は方向を持たない）。padjがちょうど閾値の遺伝子・peakは有意としません。NAは検定されていない（not_tested）として別扱いです。
 
 ## RNA結果とprovenance

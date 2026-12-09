@@ -18,6 +18,7 @@ import brim_integration_enrichment
 import brim_motif_import
 import brim_multiomics
 import brim_provenance
+from brim_significance import direction_masks, down_mask, select_genes, significant_mask, up_mask
 import brim_tf_integration
 from scipy import stats
 from sklearn.decomposition import PCA
@@ -804,11 +805,29 @@ def read_count_sample_names(file_obj, sep):
     return sample_names.tolist()
 
 
+def read_csv_text_index(file_obj, sep, header="infer"):
+    """pd.read_csv with the first column kept as text and used as the index.
+
+    ``index_col=0`` silently turns an all-numeric first column into numbers when its header cell is blank (which is
+    what BRIM's own exports contain), so the column is read as text first and promoted afterwards.
+    """
+    frame = pd.read_csv(file_obj, sep=sep, header=header, converters={0: str})
+    if not isinstance(frame.index, pd.RangeIndex):
+        # Data rows with more fields than the header: pandas promotes the surplus leading field(s) to an implicit
+        # index and shifts every column, so the gene column would silently turn into a "sample".
+        raise ValueError("Data rows have more fields than the header (check the separator, "
+                         "decimal commas and quoting); the column layout does not match the header.")
+    frame = frame.set_index(frame.columns[0])
+    if isinstance(frame.index.name, str) and frame.index.name.startswith("Unnamed:"):
+        frame.index.name = None
+    return frame
+
+
 def read_count_matrix_file(file_obj, sep):
     """Read a count file while preserving detection of duplicate sample headers."""
     names = read_count_sample_names(file_obj, sep)
     # Gene identifiers are read as text exactly as written: '0010', '1E3' or '1.0' must not become numbers.
-    frame = pd.read_csv(file_obj, sep=sep, index_col=0, converters={0: str})
+    frame = read_csv_text_index(file_obj, sep)
     file_obj.seek(0)
     # A data row with more fields than the header makes pandas shift the columns
     # (the gene column would silently become a "sample").  Reject that shape.
@@ -852,7 +871,7 @@ def read_gene_length_frame(file_obj, sep):
         has_header = False
     except (ValueError, TypeError):
         has_header = True
-    frame = pd.read_csv(file_obj, sep=sep, index_col=0, header=0 if has_header else None, converters={0: str})
+    frame = read_csv_text_index(file_obj, sep, header=0 if has_header else None)
     file_obj.seek(0)
     return frame
 
@@ -1084,8 +1103,8 @@ def plot_volcano_plotly(df, padj_th, lfc_th, up_c, down_c, template='plotly_whit
     df_plot = _drop_untested_rows(df, ("padj_is_na", "lfc_is_na")).copy()
     df_plot['-log10(padj)'] = -np.log10(df_plot['padj'].replace(0, 1e-300))
     df_plot['Status'] = 'NS'
-    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] >= lfc_th) & (df_plot['log2FoldChange'] > 0), 'Status'] = 'Up'
-    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] <= -lfc_th) & (df_plot['log2FoldChange'] < 0), 'Status'] = 'Down'
+    df_plot.loc[up_mask(df_plot, padj_th, lfc_th), 'Status'] = 'Up'
+    df_plot.loc[down_mask(df_plot, padj_th, lfc_th), 'Status'] = 'Down'
     df_plot = df_plot.reset_index()
     gene_col = df_plot.columns[0]
     fig = px.scatter(df_plot, x='log2FoldChange', y='-log10(padj)', color='Status', 
@@ -1112,8 +1131,8 @@ def plot_ma_plotly(df, padj_th, lfc_th=1.0, up_c="#E64B35", down_c="#4DBBD5", te
     df_plot = _drop_untested_rows(df, ("lfc_is_na",)).copy().reset_index()
     gene_col = df_plot.columns[0]
     df_plot['Status'] = 'NS'
-    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] >= lfc_th) & (df_plot['log2FoldChange'] > 0), 'Status'] = 'Up'
-    df_plot.loc[(df_plot['padj'] < padj_th) & (df_plot['log2FoldChange'] <= -lfc_th) & (df_plot['log2FoldChange'] < 0), 'Status'] = 'Down'
+    df_plot.loc[up_mask(df_plot, padj_th, lfc_th), 'Status'] = 'Up'
+    df_plot.loc[down_mask(df_plot, padj_th, lfc_th), 'Status'] = 'Down'
     fig = px.scatter(df_plot, x='baseMean', y='log2FoldChange', color='Status', 
                      hover_name=gene_col, log_x=True,
                      color_discrete_map={'Up': up_c, 'Down': down_c, 'NS': '#7f8c8d'}, 
@@ -4187,7 +4206,7 @@ with tab_deg:
             _n_sig_degs = 0
             if _deg_res_ctrl is not None:
                 # BUG FIX: バグ① & バグ⑨ / A-1
-                _n_sig_degs = (((_deg_res_ctrl["padj"].fillna(1.0) < padj_t) & ((_deg_res_ctrl["log2FoldChange"].fillna(0.0).abs() >= lfc_t) & (_deg_res_ctrl["log2FoldChange"].fillna(0.0).abs() > 0)))).sum()
+                _n_sig_degs = int(significant_mask(_deg_res_ctrl, padj_t, lfc_t).sum())
             _n_studies = len(st.session_state.get("multi_study_names", []))
 
             conds = st.session_state["conditions"]
@@ -4281,8 +4300,8 @@ with tab_deg:
                     st.warning(warning)
                 st.caption(ui("Note: for genes with very low counts, PyDESeq2 (used here) may report somewhat larger standard errors and p-values than R DESeq2 because it does not apply a lower bound to the expected count in the Wald test. In addition, its dispersion trend fit differs slightly from R DESeq2 and can give dispersions a few percent lower, which may shift the log2 fold change of very low-count genes slightly. Treat results for very low-count genes with caution.", lang,
                               "注意: カウントが非常に少ない遺伝子では、ここで使うPyDESeq2はWald検定で期待カウントの下限処理を行わないため、R版DESeq2より標準誤差とp値がやや大きく出ることがあります。また、ばらつきの傾向線の当てはめがR版DESeq2と少し異なり、ばらつきが数%低く出ることがあるため、極端に低カウントの遺伝子のlog2FCがわずかに変わる場合があります。極端に低カウントの遺伝子の結果は慎重に解釈してください。"))
-                up = ((res["padj"] < padj_t) & ((res["log2FoldChange"] >= lfc_t) & (res["log2FoldChange"] > 0))).sum()
-                dn = ((res["padj"] < padj_t) & ((res["log2FoldChange"] <= -lfc_t) & (res["log2FoldChange"] < 0))).sum()
+                up = int(up_mask(res, padj_t, lfc_t).sum())
+                dn = int(down_mask(res, padj_t, lfc_t).sum())
                 st.metric(ui("Up", lang), up); st.metric(ui("Down", lang), dn)
                 st.dataframe(
                     res.head(100),
@@ -4361,8 +4380,8 @@ with tab_deg:
                                     st.session_state["metadata"]["condition"].isin([_br, _bt]), "batch"
                                 ].dropna().unique().tolist() if "batch" in st.session_state["metadata"].columns else []
                                 _batch_provenance[_contrast_key] = _contrast_studies[0] if len(_contrast_studies) == 1 else None
-                                _up = ((_res_batch["padj"] < padj_t) & ((_res_batch["log2FoldChange"] >= lfc_t) & (_res_batch["log2FoldChange"] > 0))).sum()
-                                _dn = ((_res_batch["padj"] < padj_t) & ((_res_batch["log2FoldChange"] <= -lfc_t) & (_res_batch["log2FoldChange"] < 0))).sum()
+                                _up = int(up_mask(_res_batch, padj_t, lfc_t).sum())
+                                _dn = int(down_mask(_res_batch, padj_t, lfc_t).sum())
                                 st.write(f"✅ {_bt} vs {_br}: Up={_up}, Down={_dn}")
                                 log_analysis("Batch DEG", f"Contrast: {_bt} vs {_br}, Up: {_up}, Down: {_dn}")
                             except Exception as _be:
@@ -4431,11 +4450,11 @@ with tab_deg:
                             for _cn, _rd in st.session_state["batch_deg_results"].items():
                                 _rd_clean = _rd.dropna(subset=["padj", "log2FoldChange"])
                                 if _upset_dir == "up":
-                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & ((_rd_clean["log2FoldChange"] >= lfc_t) & (_rd_clean["log2FoldChange"] > 0))].index)
+                                    _genes = set(select_genes(_rd_clean, padj_t, lfc_t, "up"))
                                 elif _upset_dir == "down":
-                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & ((_rd_clean["log2FoldChange"] <= -lfc_t) & (_rd_clean["log2FoldChange"] < 0))].index)
+                                    _genes = set(select_genes(_rd_clean, padj_t, lfc_t, "down"))
                                 else:  # Both
-                                    _genes = set(_rd_clean[(_rd_clean["padj"] < padj_t) & ((_rd_clean["log2FoldChange"].abs() >= lfc_t) & (_rd_clean["log2FoldChange"].abs() > 0))].index)
+                                    _genes = set(select_genes(_rd_clean, padj_t, lfc_t, "all"))
                                 _upset_sets[_cn] = _genes
                             
                             # BUG FIX: バグ③
@@ -4525,20 +4544,11 @@ with tab_deg:
                             if _matched_key:
                                 _res_vs = _batch_res[_matched_key]
                                 if _venn_dir == "up":
-                                    _venn_genes = set(_res_vs[
-                                        (_res_vs["padj"] < padj_t) &
-                                        ((_res_vs["log2FoldChange"] >= lfc_t) & (_res_vs["log2FoldChange"] > 0))
-                                    ].index)
+                                    _venn_genes = set(select_genes(_res_vs, padj_t, lfc_t, "up"))
                                 elif _venn_dir == "down":
-                                    _venn_genes = set(_res_vs[
-                                        (_res_vs["padj"] < padj_t) &
-                                        ((_res_vs["log2FoldChange"] <= -lfc_t) & (_res_vs["log2FoldChange"] < 0))
-                                    ].index)
+                                    _venn_genes = set(select_genes(_res_vs, padj_t, lfc_t, "down"))
                                 else:
-                                    _venn_genes = set(_res_vs[
-                                        (_res_vs["padj"] < padj_t) &
-                                        ((_res_vs["log2FoldChange"].abs() >= lfc_t) & (_res_vs["log2FoldChange"].abs() > 0))
-                                    ].index)
+                                    _venn_genes = set(select_genes(_res_vs, padj_t, lfc_t, "all"))
                                 _deg_sets_new[_g] = _venn_genes
                             else:
                                 _missing.append(_g)
@@ -4558,20 +4568,11 @@ with tab_deg:
                         for g in v_sel:
                             _res_g = run_deg(data_to_analyze, st.session_state["metadata"], ref, g)
                             if _venn_dir == "up":
-                                _deg_sets_new[g] = set(_res_g[
-                                    (_res_g["padj"] < padj_t) &
-                                    ((_res_g["log2FoldChange"] >= lfc_t) & (_res_g["log2FoldChange"] > 0))
-                                ].index)
+                                _deg_sets_new[g] = set(select_genes(_res_g, padj_t, lfc_t, "up"))
                             elif _venn_dir == "down":
-                                _deg_sets_new[g] = set(_res_g[
-                                    (_res_g["padj"] < padj_t) &
-                                    ((_res_g["log2FoldChange"] <= -lfc_t) & (_res_g["log2FoldChange"] < 0))
-                                ].index)
+                                _deg_sets_new[g] = set(select_genes(_res_g, padj_t, lfc_t, "down"))
                             else:
-                                _deg_sets_new[g] = set(_res_g[
-                                    (_res_g["padj"] < padj_t) &
-                                    ((_res_g["log2FoldChange"].abs() >= lfc_t) & (_res_g["log2FoldChange"].abs() > 0))
-                                ].index)
+                                _deg_sets_new[g] = set(select_genes(_res_g, padj_t, lfc_t, "all"))
                         st.session_state["venn_deg_sets"] = _deg_sets_new
                         st.session_state["venn_v_sel"]    = v_sel
 
@@ -5145,11 +5146,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
                         _res_show = _ia_all_terms.get(_selected_term, st.session_state["ia_results"])
                     else:
                         _res_show = st.session_state["ia_results"]
-                    _sig_ia = _res_show[
-                        (_res_show["padj"] < _ia_padj) &
-                        (_res_show["log2FoldChange"].abs() >= _ia_lfc) &
-                        (_res_show["log2FoldChange"].abs() > 0)
-                    ]
+                    _sig_ia = _res_show[significant_mask(_res_show, _ia_padj, _ia_lfc)]
                     _ia_up = (_sig_ia["log2FoldChange"] > 0).sum()
                     _ia_dn = (_sig_ia["log2FoldChange"] < 0).sum()
 
@@ -5888,13 +5885,13 @@ with tab_network:
                 try:
                     res_deg = st.session_state["deg_results"]
                     if direction_k == "up":
-                        sig_genes = res_deg.query(f"padj < {padj_t} and log2FoldChange >= {lfc_t}").index.tolist()
+                        sig_genes = select_genes(res_deg, padj_t, lfc_t, "up")
                     elif direction_k == "down":
-                        sig_genes = res_deg.query(f"padj < {padj_t} and log2FoldChange <= {-lfc_t}").index.tolist()
+                        sig_genes = select_genes(res_deg, padj_t, lfc_t, "down")
                     elif direction_k == "custom":
                         sig_genes = st.session_state.get("custom_gene_list", [])
                     else:
-                        sig_genes = res_deg.query(f"padj < {padj_t} and log2FoldChange.abs() >= {lfc_t}").index.tolist()
+                        sig_genes = select_genes(res_deg, padj_t, lfc_t, "all")
 
                     if not sig_genes:
                         st.warning(ui("No significant genes found for the selected direction.", lang))
@@ -5974,13 +5971,13 @@ with tab_network:
                 try:
                     res_deg = st.session_state["deg_results"]
                     if direction_g == "up":
-                        sig_genes = res_deg.query(f"padj < {padj_t} and log2FoldChange >= {lfc_t}").index.tolist()
+                        sig_genes = select_genes(res_deg, padj_t, lfc_t, "up")
                     elif direction_g == "down":
-                        sig_genes = res_deg.query(f"padj < {padj_t} and log2FoldChange <= {-lfc_t}").index.tolist()
+                        sig_genes = select_genes(res_deg, padj_t, lfc_t, "down")
                     elif direction_g == "custom":
                         sig_genes = st.session_state.get("custom_gene_list", [])
                     else:
-                        sig_genes = res_deg.query(f"padj < {padj_t} and log2FoldChange.abs() >= {lfc_t}").index.tolist()
+                        sig_genes = select_genes(res_deg, padj_t, lfc_t, "all")
 
                     if not sig_genes:
                         st.warning(ui("No significant genes found for the selected direction.", lang))
@@ -6136,7 +6133,7 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
             if st.button(t("string_run_btn", lang), disabled=_string_disabled):
                 res_deg = st.session_state["deg_results"]
                 # Use top DEGs for network
-                sig_genes = res_deg.query(f"padj < {padj_t} and log2FoldChange.abs() >= {lfc_t}").index.tolist()
+                sig_genes = select_genes(res_deg, padj_t, lfc_t, "all")
                 if not sig_genes:
                     st.warning(ui("No significant genes for network construction.", lang))
                 else:
@@ -6784,12 +6781,8 @@ with tab_meta:
             for _cn in _contrast_names:
                 _p  = _padj_mat[_cn].fillna(1.0)
                 _lf = _lfc_mat[_cn].fillna(0.0)
-                if _meta_dir == "up":
-                    _sig_bool[_cn] = (_p < padj_t) & ((_lf >= lfc_t) & (_lf > 0))
-                elif _meta_dir == "down":
-                    _sig_bool[_cn] = (_p < padj_t) & ((_lf <= -lfc_t) & (_lf < 0))
-                else:
-                    _sig_bool[_cn] = (_p < padj_t) & ((_lf.abs() >= lfc_t) & (_lf.abs() > 0))
+                _up_c, _down_c = direction_masks(_lf, _p, padj_t, lfc_t)
+                _sig_bool[_cn] = _up_c if _meta_dir == "up" else _down_c if _meta_dir == "down" else (_up_c | _down_c)
 
             _n_sig = _sig_bool.sum(axis=1)
             # 統合p値の条件を追加

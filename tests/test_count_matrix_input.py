@@ -53,6 +53,7 @@ def test_gene_length_reader_accepts_header_or_not_and_rejects_garbage():
     ns = {"pd": pd, "np": np}
     src = _SOURCE
     exec(src[src.index("def prepare_gene_lengths"):src.index("def read_gene_length_frame")], ns)
+    exec(src[src.index("def read_csv_text_index"):src.index("def read_count_matrix_file")], ns)
     exec(src[src.index("def read_gene_length_frame"):src.index("def active_counts_df")], ns)
     read = ns["read_gene_length_frame"]
     assert read(io.BytesIO(b"g1,100\ng2,200\n"), ",").iloc[:, 0].tolist() == [100, 200]
@@ -75,3 +76,14 @@ def test_numeric_looking_gene_ids_are_kept_exactly_as_written():
 def test_a_blank_gene_name_is_still_rejected():
     with pytest.raises(ValueError, match="empty"):
         _load("gene,a,b\n,10,20\ng2,11,21\n")
+
+
+def test_gene_named_like_a_missing_value_is_a_gene():
+    counts = _load("gene,a,b\nNA,10,20\nnull,11,21\nnan,12,22\n")
+    assert list(counts.index) == ["NA", "null", "nan"]
+
+
+def test_numeric_gene_ids_survive_a_blank_header_cell():
+    # BRIM's own exports (DataFrame.to_csv) have an empty first header cell
+    counts = _load(",a,b\n0010,10,20\n2,11,21\n1E3,12,22\n")
+    assert list(counts.index) == ["0010", "2", "1E3"]
