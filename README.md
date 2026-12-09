@@ -209,3 +209,7 @@ manifestを別コミットで意図的に更新し、CHANGELOGへ記録します
 開発・テスト・変更方針は[CONTRIBUTING.md](CONTRIBUTING.md)を参照してください。
 設計上の境界は[ARCHITECTURE.md](ARCHITECTURE.md)、実装順序は[PLAN.md](PLAN.md)、
 科学的・技術的な不変条件は[AGENTS.md](AGENTS.md)に定義されています。
+
+## 検証（シミュレーションの真値との照合）
+
+真の答えが分かる合成データ（負の二項分布、既知のDEG/DAR、RNAとATACの遺伝子レベルの設計）で、BRIMの解析が仕込んだ信号を回収し、偽陽性を抑えているかを測っています。結果は [docs/validation_report.md](docs/validation_report.md)（再生成: `python validation/generate_validation_report.py`）、自動テストは `tests/test_validation_synthetic.py` です。これは負の二項分布を仮定した合成データでの確認であり、実データでの正確さや他ソフト（R DESeq2）との一致を示すものではありません（R がある環境では `validation/synthetic_deseq2_comparison.py` で比較できます）。

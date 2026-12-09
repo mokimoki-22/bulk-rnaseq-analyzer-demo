@@ -2225,7 +2225,12 @@ def _render_atac_annotation_controls(lang):
                         st.session_state["atac_validation_report"] = {k: v for k, v in _report.items() if k != "user_mapping"}
                 if st.session_state.get("p7_id_mode", False):
                     st.session_state["atac_results"] = standardized
-                st.success(ui("Peak annotation completed.", lang, "peakアノテーションが完了しました。"))
+                if edges.empty:
+                    st.warning(ui("Annotation finished, but no peak was mapped to any gene. Check the species, genome build, chromosome "
+                                  "names and the mapping distance.", lang,
+                                  "アノテーションは終了しましたが、遺伝子に対応付けられたpeakがありません。種・ゲノム版・染色体名・距離設定を確認してください。"))
+                else:
+                    st.success(ui("Peak annotation completed.", lang, "peakアノテーションが完了しました。"))
             except Exception as error:
                 if st.session_state.get("p7_id_mode", False):
                     p7_reset_reference()
@@ -3646,6 +3651,11 @@ with tab_upload, tab_guard():
             elif uploaded_counts:
                 sp_sel = st.selectbox(t("species", lang), list(SPECIES_MAP.keys()), key="species_sel")
                 _selected_species = SPECIES_MAP[sp_sel]
+                _loaded_species = st.session_state.get("sp") or {}
+                if st.session_state.get("counts_df") is not None and _loaded_species.get("org") not in (None, _selected_species.get("org")):
+                    st.warning(ui("The species selector now differs from the loaded data. Analyses keep using the species chosen at Load; "
+                                  "click Load again to switch.", lang,
+                                  "種の選択が読み込み済みデータと異なります。解析は読み込み時の種のままです。切り替えるには、もう一度「Load」を押してください。"))
                 id_mode_sel = st.radio(t("gene_id_mode", lang), [t("gene_symbol_opt", lang), t("gene_ids_opt", lang)], key="gene_id_mode_sel")
                 if id_mode_sel == t("gene_ids_opt", lang):
                     st.info(ui("Loading sends gene IDs to mygene.info for symbol mapping.", lang,
