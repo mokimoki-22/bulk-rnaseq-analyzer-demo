@@ -19,7 +19,12 @@ import pandas as pd
 
 
 REFERENCE_DIR = Path(__file__).resolve().parent / "references" / "genome_annotations"
-PEAK_PATTERN = re.compile(r"^([^:\s]+):(\d+)-(\d+)$")
+# chr1:100-200 (BRIM, IGV), chr1-100-200 (Signac) and chr1_100_200 are all common peak identifiers.
+PEAK_PATTERN = re.compile(r"^\s*(\S+?)\s*[:_-]\s*(\d+)\s*[_-]\s*(\d+)\s*$")
+# Peak-table columns that carry numbers but are not samples (a GRanges data frame has width/strand/score).
+_PEAK_ANNOTATION_COLUMNS = {"width", "strand", "score", "summit", "length"}
+_COORDINATE_ALIASES = {"chrom": ("chrom", "chr", "chromosome", "seqnames"),
+                       "start": ("start", "chromstart"), "end": ("end", "chromend")}
 NORMALIZATIONS = {
     "deseq2_median_of_ratios",
     "total_reads_in_peaks",
@@ -291,11 +296,15 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
         peak_id_column = _text_peak_id_column(raw_tokens)
         if peak_id_column is not None:
             remaining = [name for name in remaining if name != peak_id_column]
-        for name in ("chrom", "start", "end"):
+        for name, aliases in _COORDINATE_ALIASES.items():
             for position, column in enumerate(remaining):
-                if str(column).strip().lower() == name:
+                if str(column).strip().lower() in aliases:
                     del remaining[position]
                     break
+        annotation = [str(c).strip() for c in remaining if str(c).strip().lower() in _PEAK_ANNOTATION_COLUMNS]
+        if annotation:
+            raise PeakCountMatrixError("These columns are peak annotation, not samples; remove them from the file: "
+                                       + ", ".join(annotation))
         _check_sample_headers(remaining)
     if coordinate_column_mode == "index":
         if raw.shape[1] < 2:
@@ -304,9 +313,12 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
         values = raw_tokens.iloc[:, 1:].copy()
     elif coordinate_column_mode == "columns":
         lowered = {str(column).strip().lower(): column for column in raw.columns}
-        if not all(name in lowered for name in ("chrom", "start", "end")):
-            raise PeakCountMatrixError("Column mode requires chrom, start, and end.")
-        source_columns = [lowered[name] for name in ("chrom", "start", "end")]
+        source_columns = []
+        for name, aliases in _COORDINATE_ALIASES.items():
+            found = next((lowered[alias] for alias in aliases if alias in lowered), None)
+            if found is None:
+                raise PeakCountMatrixError("Column mode requires chrom, start, and end.")
+            source_columns.append(found)
         coordinate_source = raw[source_columns].copy()
         coordinate_source[source_columns[1:]] = raw_tokens[source_columns[1:]]
         coordinates = parse_peak_coordinates(coordinate_source.set_axis(["chrom", "start", "end"], axis=1), coordinate_system)

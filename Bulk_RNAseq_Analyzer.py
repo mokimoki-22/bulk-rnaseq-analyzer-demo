@@ -353,7 +353,7 @@ def p7_reset_rna_input():
     for key in ("counts_df", "qc_filtered_df", "metadata", "last_validation_df", "rna_contrast", "gene_lengths"):
         st.session_state[key] = None
     st.session_state["sp"] = {}
-    for key in ("conditions", "rna_input_files", "rna_id_mapping", "external_service_events", "multi_study_names"):
+    for key in ("conditions", "rna_input_files", "rna_id_mapping", "external_service_events", "multi_study_names", "rna_input_notes"):
         st.session_state[key] = []
     st.session_state["is_sample_data"] = False
     st.session_state["sample_duplicate_gene_rows_merged"] = 0
@@ -370,7 +370,7 @@ def reset_rna_input_for_mode_switch():
     for key in ("counts_df", "qc_filtered_df", "metadata", "last_validation_df", "rna_contrast", "gene_lengths"):
         st.session_state[key] = None
     st.session_state["sp"] = {}
-    for key in ("conditions", "rna_input_files", "rna_id_mapping", "external_service_events", "multi_study_names"):
+    for key in ("conditions", "rna_input_files", "rna_id_mapping", "external_service_events", "multi_study_names", "rna_input_notes"):
         st.session_state[key] = []
     st.session_state["is_sample_data"] = False
     st.session_state["sample_duplicate_gene_rows_merged"] = 0
@@ -890,10 +890,103 @@ def prepare_count_matrix(raw_df):
     return counts_df
 
 
+# Rows an aligner/counter appends to a count table that are bookkeeping, not genes.  Keeping them would make
+# them dominate every library size (CPM/TPM/PCA) and appear as "genes" in results.
+_AGGREGATE_ROW_PATTERN = r"^(?:__(?:no_feature|ambiguous|too_low_aQual|not_aligned|alignment_not_unique)|N_(?:unmapped|multimapping|noFeature|ambiguous))$"
+# featureCounts writes these annotation columns before the samples; "Length" is also common on its own.
+_FEATURECOUNTS_ANNOTATION = ("chr", "start", "end", "strand")
+_ANNOTATION_COLUMN_NAMES = ("length", "gene_length", "entrez", "entrezid", "ncbi_gene_id")
+
+
+def annotation_columns_in(names):
+    """Names of non-sample annotation columns (featureCounts Chr/Start/End/Strand/Length, a lone Length/Entrez)."""
+    lowered = {str(name).strip().lower() for name in names}
+    wanted = set(_ANNOTATION_COLUMN_NAMES)
+    if all(key in lowered for key in _FEATURECOUNTS_ANNOTATION[:3]):
+        wanted |= set(_FEATURECOUNTS_ANNOTATION)
+    return [name for name in names if str(name).strip().lower() in wanted]
+
+
+def leading_comment_lines(file_obj):
+    """Number of leading '#' lines (featureCounts writes '# Program:featureCounts ...' before the header)."""
+    file_obj.seek(0)
+    count = 0
+    while True:
+        line = file_obj.readline()
+        if isinstance(line, bytes):
+            line = line.decode("utf-8", errors="replace")
+        if not line or not line.lstrip("\ufeff").startswith("#"):
+            break
+        count += 1
+    file_obj.seek(0)
+    return count
+
+
+def clean_count_frame(frame):
+    """Drop bookkeeping rows and annotation columns; return (frame, notes) with notes as (kind, [names])."""
+    notes = []
+    index_text = pd.Series([str(x).strip() for x in frame.index], index=frame.index)
+    bookkeeping = index_text.str.match(_AGGREGATE_ROW_PATTERN).to_numpy()
+    if bookkeeping.any():
+        notes.append(("aggregate_rows", index_text[bookkeeping].tolist()))
+        frame = frame.loc[~bookkeeping]
+    annotation = annotation_columns_in(frame.columns)
+    if annotation:
+        notes.append(("annotation_columns", [str(c) for c in annotation]))
+        frame = frame.drop(columns=annotation)
+    return frame, notes
+
+
+def detect_count_separator(file_obj, file_name):
+    """Separator of a count file: the one its extension implies, unless the header clearly uses another."""
+    default = "\t" if str(file_name).lower().endswith((".tsv", ".txt")) else ","
+    skip = leading_comment_lines(file_obj)
+    file_obj.seek(0)
+    header = ""
+    for _ in range(skip + 1):
+        line = file_obj.readline()
+        header = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else line
+    file_obj.seek(0)
+    counts = {sep: header.count(sep) for sep in ("\t", ",", ";")}
+    if counts[default] > 0:
+        return default
+    best = max(counts, key=counts.get)
+    return best if counts[best] > 0 else default
+
+
+def count_matrix_shape_note(counts_df):
+    """A warning note when the matrix looks transposed (more samples than genes)."""
+    genes, samples = counts_df.shape
+    if samples > genes and samples > 20:
+        return ("transposed", [str(genes), str(samples)])
+    return None
+
+
+def format_count_input_notes(notes, lang):
+    """Readable lines for the notes produced while reading a count file."""
+    lines = []
+    for kind, items in notes:
+        shown = ", ".join(items[:6]) + (" ..." if len(items) > 6 else "")
+        if kind == "aggregate_rows":
+            lines.append(ui("Removed {n} counter summary row(s) that are not genes ({names}); they would distort library sizes.", lang,
+                            "遺伝子ではないカウンターの集計行を{n}行除外しました（{names}）。ライブラリサイズを歪めるためです。",
+                            n=len(items), names=shown))
+        elif kind == "annotation_columns":
+            lines.append(ui("Ignored {n} annotation column(s) that are not samples ({names}).", lang,
+                            "サンプルではない注釈列を{n}列無視しました（{names}）。",
+                            n=len(items), names=shown))
+        elif kind == "transposed":
+            lines.append(ui("The matrix has {genes} genes but {samples} samples. Samples should be columns and genes rows; the file may be transposed.", lang,
+                            "遺伝子{genes}個に対してサンプルが{samples}個です。列がサンプル、行が遺伝子である必要があります。転置されている可能性があります。",
+                            genes=items[0], samples=items[1]))
+    return lines
+
+
 def read_count_sample_names(file_obj, sep):
     """Read and validate only the header row of a count matrix."""
+    skip = leading_comment_lines(file_obj)
     file_obj.seek(0)
-    header = pd.read_csv(file_obj, sep=sep, header=None, nrows=1, dtype=str, keep_default_na=False)
+    header = pd.read_csv(file_obj, sep=sep, header=None, nrows=1, dtype=str, keep_default_na=False, skiprows=skip)
     file_obj.seek(0)
     if header.shape[1] < 2:
         raise ValueError("The count matrix must contain a gene column and at least one sample column.")
@@ -903,7 +996,9 @@ def read_count_sample_names(file_obj, sep):
     if sample_names.duplicated().any():
         duplicates = sample_names[sample_names.duplicated()].tolist()
         raise ValueError("Duplicate sample names: " + ", ".join(duplicates))
-    return sample_names.tolist()
+    names = sample_names.tolist()
+    drop = set(map(str, annotation_columns_in(names)))
+    return [name for name in names if name not in drop]
 
 
 def friendly_file_error(error, lang):
@@ -919,13 +1014,13 @@ def friendly_file_error(error, lang):
     return None
 
 
-def read_csv_text_index(file_obj, sep, header="infer"):
+def read_csv_text_index(file_obj, sep, header="infer", skiprows=0):
     """pd.read_csv with the first column kept as text and used as the index.
 
     ``index_col=0`` silently turns an all-numeric first column into numbers when its header cell is blank (which is
     what BRIM's own exports contain), so the column is read as text first and promoted afterwards.
     """
-    frame = pd.read_csv(file_obj, sep=sep, header=header, converters={0: str})
+    frame = pd.read_csv(file_obj, sep=sep, header=header, converters={0: str}, skiprows=skiprows)
     if not isinstance(frame.index, pd.RangeIndex):
         # Data rows with more fields than the header: pandas promotes the surplus leading field(s) to an implicit
         # index and shifts every column, so the gene column would silently turn into a "sample".
@@ -941,13 +1036,17 @@ def read_count_matrix_file(file_obj, sep):
     """Read a count file while preserving detection of duplicate sample headers."""
     names = read_count_sample_names(file_obj, sep)
     # Gene identifiers are read as text exactly as written: '0010', '1E3' or '1.0' must not become numbers.
-    frame = read_csv_text_index(file_obj, sep)
+    frame = read_csv_text_index(file_obj, sep, skiprows=leading_comment_lines(file_obj))
     file_obj.seek(0)
     # A data row with more fields than the header makes pandas shift the columns
     # (the gene column would silently become a "sample").  Reject that shape.
-    if [str(c).strip() for c in frame.columns] != names:
+    frame_names = [str(c).strip() for c in frame.columns]
+    annotation = set(map(str, annotation_columns_in(frame_names)))
+    if [name for name in frame_names if name not in annotation] != names:
         raise ValueError("Data rows have more fields than the header (check the separator, "
                          "decimal commas and quoting); the column layout does not match the header.")
+    frame, notes = clean_count_frame(frame)
+    frame.attrs["input_notes"] = notes
     return frame
 
 
@@ -3575,6 +3674,7 @@ with tab_upload, tab_guard():
                     cdf = prepare_count_matrix(cdf)
                     reset_data_results()
                     st.session_state["rna_input_files"] = []
+                    st.session_state["rna_input_notes"] = []
                     st.session_state["rna_id_mapping"] = []
                     st.session_state["external_service_events"] = []
                     st.session_state["counts_df"] = cdf
@@ -3664,11 +3764,12 @@ with tab_upload, tab_guard():
                     with st.status(ui("🎩 Processing...", lang), expanded=True) as status, service_input_attempt() as _load_services:
                         try:
                             name = uploaded_counts.name.lower()
-                            sep = "\t" if name.endswith((".tsv", ".txt")) else ","
+                            sep = detect_count_separator(uploaded_counts, name)
                             _source_file = {"file_name": uploaded_counts.name,
                                             "sha256": brim_provenance.file_checksum(uploaded_counts)}
                             _load_mapping = []
                             raw_df = read_count_matrix_file(uploaded_counts, sep)
+                            _input_notes = list(raw_df.attrs.get("input_notes", []))
                             if id_mode_sel == t("gene_ids_opt", lang):
                                 ids = brim_multiomics.strip_ensembl_versions(pd.Series([str(idx).strip() for idx in raw_df.index], dtype=object)).tolist()
                                 _load_services.append(external_service_record("mygene.info", "gene IDs", _source_file))
@@ -3686,6 +3787,9 @@ with tab_upload, tab_guard():
                             _stripped_index = pd.Index([x.strip() if isinstance(x, str) else x for x in raw_df.index])
                             _upload_duplicate_rows = int(_stripped_index.duplicated().sum())
                             counts_df = prepare_count_matrix(raw_df)
+                            _shape_note = count_matrix_shape_note(counts_df)
+                            if _shape_note:
+                                _input_notes.append(_shape_note)
                         except (ValueError, TypeError, pd.errors.ParserError) as _input_error:
                             status.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
                             st.error(friendly_file_error(_input_error, lang) or ui("Invalid count matrix: {error}", lang, error=_input_error))
@@ -3693,7 +3797,8 @@ with tab_upload, tab_guard():
                             for _event in _load_services:
                                 _event["input_outcome"] = "accepted"
                             reset_data_results()
-                            st.session_state["rna_input_files"] = [_source_file]
+                            st.session_state["rna_input_files"] = [{**_source_file, **({"input_cleaning": [{"kind": k, "items": v} for k, v in _input_notes]} if _input_notes else {})}]
+                            st.session_state["rna_input_notes"] = _input_notes
                             st.session_state["rna_id_mapping"] = _load_mapping
                             st.session_state["external_service_events"] = _load_services
                             st.session_state["counts_df"] = counts_df
@@ -3710,6 +3815,8 @@ with tab_upload, tab_guard():
                     p7_reset_rna_input()
 
         with ur:
+            for _note_line in format_count_input_notes(st.session_state.get("rna_input_notes") or [], lang):
+                st.warning(_note_line) if "transposed" in _note_line.lower() or "転置" in _note_line else st.info(_note_line)
             if st.session_state.get("last_validation_df") is not None:
                 show_validation_card(st.session_state["last_validation_df"], _is_jp)
                 if st.button(ui('Close Validation', lang, 'バリデーションを閉じる')):
@@ -4100,7 +4207,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     try:
                         _f.seek(0)
                         _fname_lower = _f.name.lower()
-                        _sep_guess = "\t" if _fname_lower.endswith((".tsv", ".txt")) else ","
+                        _sep_guess = detect_count_separator(_f, _fname_lower)
                         _sample_cols = read_count_sample_names(_f, _sep_guess)
                     except Exception:
                         _sample_cols = []
@@ -4183,9 +4290,10 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                                               "sha256": brim_provenance.file_checksum(_f2)})
                         _f2.seek(0)
                         _fname2 = _f2.name.lower()
-                        _sep2 = "\t" if _fname2.endswith((".tsv", ".txt")) else ","
+                        _sep2 = detect_count_separator(_f2, _fname2)
                         try:
                             _raw = read_count_matrix_file(_f2, _sep2)
+                            _study_notes = list(_raw.attrs.get("input_notes", []))
                         except (ValueError, TypeError) as _input_error:
                             _sts.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
                             st.error(ui("Invalid count matrix in {study}: {error}", lang,
@@ -4212,6 +4320,9 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                         _multi_duplicate_rows += int(pd.Index([_x.strip() if isinstance(_x, str) else _x for _x in _raw.index]).duplicated().sum())
                         try:
                             _cnt = prepare_count_matrix(_raw)
+                            _shape_note = count_matrix_shape_note(_cnt)
+                            if _shape_note:
+                                _study_notes.append(_shape_note)
                         except (ValueError, TypeError) as _input_error:
                             _sts.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
                             st.error(ui("Invalid count matrix in {study}: {error}", lang,
@@ -4239,6 +4350,10 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                         _cnt = _cnt.rename(columns=_sample_rename)
 
                         _meta_df = pd.DataFrame.from_dict(_meta_rows, orient="index")
+                        if _study_notes:
+                            _load_sources[-1]["input_cleaning"] = [{"kind": k, "items": v} for k, v in _study_notes]
+                        for _note_line in format_count_input_notes(_study_notes, lang):
+                            st.warning(f"{_cfg['name']}: {_note_line}")
                         _all_counts.append(_cnt)
                         _all_meta.append(_meta_df)
                         _all_conds.extend([f"[{_cfg['name']}] {_g}" for _g in _cfg["gnames"]])
@@ -4246,6 +4361,15 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                         st.write(ui("✅ {study}: {genes:,} genes × {samples} samples", lang,
                                     study=_cfg['name'], genes=_cnt.shape[0], samples=_cnt.shape[1]))
 
+                    # A merge across studies that share few gene IDs (symbols vs Ensembl IDs, version suffixes) fills the
+                    # other study with zeros and makes the studies separate in PCA for no biological reason.
+                    if len(_all_counts) > 1:
+                        _shared_all = set.intersection(*[set(map(str, _c.index)) for _c in _all_counts])
+                        _smallest = min(len(_c.index) for _c in _all_counts)
+                        if _smallest and len(_shared_all) / _smallest < 0.5:
+                            st.warning(ui("Only {shared} gene IDs are shared by all studies ({percent:.0%} of the smallest study). The other studies' counts are filled with 0 for the rest; check that every study uses the same gene ID type (symbol vs Ensembl ID, version suffixes) and species.", lang,
+                                          "全スタディで共通の遺伝子IDは{shared}個です（最小のスタディの{percent:.0%}）。残りは他スタディでカウント0として埋められます。全スタディで同じ種類の遺伝子ID（symbolかEnsembl ID、バージョン接尾辞）と種になっているか確認してください。",
+                                          shared=len(_shared_all), percent=len(_shared_all) / _smallest))
                     # Merge
                     _merged_counts = pd.concat(_all_counts, axis=1, join="outer").fillna(0).astype(int)
                     _merged_meta   = pd.concat(_all_meta, axis=0)
