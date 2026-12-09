@@ -364,6 +364,21 @@ def p7_reset_rna_input():
             del st.session_state[key]
 
 
+def reset_rna_input_for_mode_switch():
+    """Single <-> Multi: the loaded RNA input belongs to the old mode, so drop all of it (results, matrix, groups)."""
+    reset_data_results()
+    for key in ("counts_df", "qc_filtered_df", "metadata", "last_validation_df", "rna_contrast", "gene_lengths"):
+        st.session_state[key] = None
+    st.session_state["sp"] = {}
+    for key in ("conditions", "rna_input_files", "rna_id_mapping", "external_service_events", "multi_study_names"):
+        st.session_state[key] = []
+    st.session_state["is_sample_data"] = False
+    st.session_state["sample_duplicate_gene_rows_merged"] = 0
+    for key in list(st.session_state):
+        if key == "n_extra_vars" or key.startswith(("gs_", "gn_", "extra_var_")):
+            del st.session_state[key]
+
+
 def invalidate_tf_level2_results():
     """Clear the Level 2 TF results, and with them the Level 3 motif state (it needs Level 2), leaving Level 1 ORA alone.
 
@@ -1134,7 +1149,18 @@ def generate_multi_study_sample_data():
 
         return result
 
+def safe_n_cpus(n_cpus):
+    """Clamp the worker count: joblib/loky hangs on Windows above 61 workers, and 0 is not a valid count."""
+    limit = 61 if os.name == "nt" else 1024
+    try:
+        value = int(n_cpus)
+    except (TypeError, ValueError):
+        value = 1
+    return max(1, min(value, limit))
+
+
 def run_deg(counts_df, metadata, ref_condition, test_condition, n_cpus=1):
+    n_cpus = safe_n_cpus(n_cpus)
     from pydeseq2.dds import DeseqDataSet
     from pydeseq2.ds import DeseqStats
 
@@ -1356,28 +1382,28 @@ def collect_all_results():
     }
     counts = {"rna": None, "atac": None}
     if st.session_state["counts_df"] is not None:
-        files["0.1_Raw_Counts.csv"] = st.session_state["counts_df"].to_csv()
+        files["0.1_Raw_Counts.csv"] = st.session_state["counts_df"].to_csv(lineterminator="\n")
     _rna_sample_meta = st.session_state.get("metadata")
     if st.session_state["counts_df"] is not None and _rna_sample_meta is not None and len(_rna_sample_meta):
         _listed = _rna_sample_meta.loc[_rna_sample_meta.index.isin(st.session_state["counts_df"].columns)]
-        files["0.3_RNA_Sample_Conditions.csv"] = _listed.rename_axis("sample").to_csv()
+        files["0.3_RNA_Sample_Conditions.csv"] = _listed.rename_axis("sample").to_csv(lineterminator="\n")
     if st.session_state.get("qc_filtered_df") is not None:
-        files["0.2_QC_Filtered_Counts.csv"] = st.session_state["qc_filtered_df"].to_csv()
+        files["0.2_QC_Filtered_Counts.csv"] = st.session_state["qc_filtered_df"].to_csv(lineterminator="\n")
     if st.session_state["deg_results"] is not None:
-        files["1.1_DEG_Results.csv"] = st.session_state["deg_results"].to_csv()
+        files["1.1_DEG_Results.csv"] = st.session_state["deg_results"].to_csv(lineterminator="\n")
     batch_details = []
     for index, (contrast, result) in enumerate(sorted(st.session_state.get("batch_deg_results", {}).items()), 1):
         file_name = f"Batch_DEG/contrast_{index:03}.csv"
-        files[file_name] = result.to_csv()
+        files[file_name] = result.to_csv(lineterminator="\n")
         batch_details.append({"contrast": str(contrast), "result_file": file_name,
                               "samples_by_condition": result.attrs.get("samples_by_condition"),
                               "warnings": result.attrs.get("warnings", [])})
     if st.session_state.get("tf_collectri") is not None:
-        files["2.1_TF_CollecTRI.csv"] = st.session_state["tf_collectri"].to_csv()
+        files["2.1_TF_CollecTRI.csv"] = st.session_state["tf_collectri"].to_csv(lineterminator="\n")
     if st.session_state.get("tf_dorothea") is not None:
-        files["2.2_TF_DoRothEA.csv"] = st.session_state["tf_dorothea"].to_csv()
+        files["2.2_TF_DoRothEA.csv"] = st.session_state["tf_dorothea"].to_csv(lineterminator="\n")
     if st.session_state.get("ciber_results") is not None:
-        files["3.1_Immune_Deconvolution.csv"] = st.session_state["ciber_results"].to_csv()
+        files["3.1_Immune_Deconvolution.csv"] = st.session_state["ciber_results"].to_csv(lineterminator="\n")
         
     _notebook = build_analysis_notebook()
     if _notebook is not None:
@@ -1451,7 +1477,7 @@ def collect_all_results():
     if atac_results is not None:
         _atac_sample_meta = st.session_state.get("atac_metadata")
         if _atac_sample_meta is not None and len(_atac_sample_meta):
-            files["ATAC/sample_conditions.csv"] = _atac_sample_meta.rename_axis("sample").to_csv()
+            files["ATAC/sample_conditions.csv"] = _atac_sample_meta.rename_axis("sample").to_csv(lineterminator="\n")
         report = st.session_state.get("atac_validation_report") or {}
         source, atac_counts = brim_provenance.describe_atac_data(
             st.session_state.get("atac_input_provenance") or {
@@ -1971,11 +1997,11 @@ def _render_atac_descriptive_views(results, edges, lang):
     thresholds = (st.session_state.get("atac_validation_report") or {}).get("thresholds")
     chromosome_counts = results.groupby(["chrom", "accessibility_direction"], dropna=False).size().reset_index(name="count")
     st.plotly_chart(px.bar(chromosome_counts, x="chrom", y="count", color="accessibility_direction", barmode="group",
-                           title=ui("DAR counts by chromosome", lang, "染色体別DAR数")), use_container_width=True)
+                           title=ui("DAR counts by chromosome", lang, "染色体別DAR数")), width="stretch")
     st.caption(_atac_plot_caption(results, thresholds, "DAR peak", lang))
     direction_counts = results["accessibility_direction"].value_counts().rename_axis("direction").reset_index(name="count")
     st.plotly_chart(px.bar(direction_counts, x="direction", y="count",
-                           title=ui("Opening and closing peaks", lang, "opening/closing peak数")), use_container_width=True)
+                           title=ui("Opening and closing peaks", lang, "opening/closing peak数")), width="stretch")
     st.caption(_atac_plot_caption(results, thresholds, "DAR peak", lang))
     if edges is None or edges.empty:
         st.info(ui("Annotate peaks to view distance, annotation method, and mapping coverage.", lang,
@@ -1984,16 +2010,16 @@ def _render_atac_descriptive_views(results, edges, lang):
     distances = edges.loc[edges["distance_to_tss"].notna()].copy()
     if not distances.empty:
         st.plotly_chart(px.histogram(distances, x="distance_to_tss", title=ui("Peak–TSS distance", lang, "peak–TSS距離")),
-                        use_container_width=True)
+                        width="stretch")
         st.caption(_atac_plot_caption(distances, thresholds, "peak–gene edge", lang))
     methods = edges["mapping_method"].value_counts().rename_axis("method").reset_index(name="count")
     st.plotly_chart(px.bar(methods, x="method", y="count", title=ui("Annotation method", lang, "アノテーション方法")),
-                    use_container_width=True)
+                    width="stretch")
     st.caption(_atac_plot_caption(edges, thresholds, "peak–gene edge", lang))
     mapped = int(edges["peak_id"].nunique())
     coverage = pd.DataFrame({"status": ["mapped", "unmapped"], "count": [mapped, len(results) - mapped]})
     st.plotly_chart(px.bar(coverage, x="status", y="count", title=ui("Mapping coverage", lang, "mapping coverage")),
-                    use_container_width=True)
+                    width="stretch")
     st.caption(_atac_plot_caption(results, thresholds, "DAR peak", lang))
 
 
@@ -2029,10 +2055,10 @@ def _render_atac_results(lang):
         color="accessibility_direction", hover_name="peak_id",
         labels={"log2FoldChange": "log2 fold change", "minus_log10_padj": "-log10(padj)"},
     )
-    st.plotly_chart(figure, use_container_width=True)
+    st.plotly_chart(figure, width="stretch")
     st.caption(_atac_plot_caption(results, (st.session_state.get("atac_validation_report") or {}).get("thresholds"),
                                   "DAR peak", lang))
-    st.dataframe(results, use_container_width=True)
+    st.dataframe(results, width="stretch")
     st.download_button(
         ui("Download DAR table", lang, "DAR表をダウンロード"), results.to_csv(index=False).encode("utf-8"),
         file_name="BRIM_ATAC_DAR_results.csv", mime="text/csv", key="atac_download_dar",
@@ -2045,7 +2071,7 @@ def _render_atac_results(lang):
                       "（種・ゲノムビルド、距離の上限、またはpeak–gene対応ファイルを確認してください）。"))
     elif edges is not None:
         st.subheader(ui("Peak–gene annotation", lang, "peak–geneアノテーション"))
-        st.dataframe(edges, use_container_width=True)
+        st.dataframe(edges, width="stretch")
         st.download_button(
             ui("Download peak–gene edges", lang, "peak–gene edgeをダウンロード"),
             edges.to_csv(index=False).encode("utf-8"), file_name="BRIM_ATAC_peak_gene_edges.csv",
@@ -2054,7 +2080,7 @@ def _render_atac_results(lang):
     unmapped = st.session_state.get("atac_unmapped_peaks")
     if unmapped is not None:
         st.subheader(ui("Unmapped peaks", lang, "未対応付けpeak"))
-        st.dataframe(unmapped, use_container_width=True)
+        st.dataframe(unmapped, width="stretch")
     _render_atac_descriptive_views(results, edges, lang)
 
 
@@ -2827,14 +2853,14 @@ def _render_tf_level2_ui(genes, edges, lang):
     if motif_source is not None:
         motif_view = {"imports": motif_imports, "source_prepared": True,
                       "alpha": float(st.session_state.get("tf_level3_alpha", 0.05))}
-    st.dataframe(_tf_level2_display_table(table, lang, motif_view), use_container_width=True)
+    st.dataframe(_tf_level2_display_table(table, lang, motif_view), width="stretch")
     if table.empty:
         return
     tf_symbol = st.selectbox(ui("TF drill-down", lang, "TFの詳細"), list(table["tf_symbol"]), key="tf_level2_drill_tf")
     hits = table.loc[table["tf_symbol"] == tf_symbol, "targets_in_set"].iloc[0]
     st.dataframe(
         brim_tf_integration.get_tf_targets_in_set(tf_symbol, hits, load_collectri_network(run["network_info"]["organism"]), edges),
-        use_container_width=True,
+        width="stretch",
     )
 
 
@@ -3053,8 +3079,8 @@ def _render_tf_level3_ui(genes, lang):
             f"{brim_motif_import.SYMBOL_RULE_TEXT_JA}"))
         if imported["unmatched"]["unmatched"]:
             with st.expander(ui("Motif names that could not be matched", lang, "照合できなかったmotif名")):
-                st.dataframe(pd.DataFrame(imported["unmatched"]["unmatched"]), use_container_width=True)
-        st.dataframe(imported["tf_table"], use_container_width=True)
+                st.dataframe(pd.DataFrame(imported["unmatched"]["unmatched"]), width="stretch")
+        st.dataframe(imported["tf_table"], width="stretch")
     if imports:
         _known_tables = [run["table"][["tf_symbol"]] for run in runs.values()
                          if run.get("status") == "executed" and not run["table"].empty]
@@ -3062,7 +3088,7 @@ def _render_tf_level3_ui(genes, lang):
         only = brim_motif_import.motif_only_tfs(known, imports, brim_motif_import.PEAK_SETS, float(alpha))
         if not only.empty:
             st.markdown("**" + ui("TFs found only in the motif result", lang, "motif結果にだけあるTF") + "**")
-            st.dataframe(only, use_container_width=True)
+            st.dataframe(only, width="stretch")
     st.markdown("**" + ui("Limitations", lang, "限界") + "**")
     limits = brim_motif_import.LIMITATIONS_JA if lang == "ja" else brim_motif_import.LIMITATIONS_EN
     st.markdown("\n".join(f"- {sentence}" for sentence in limits))
@@ -3167,7 +3193,7 @@ def _render_integration_ui(lang):
             st.warning(ui("Inputs or settings changed; run the partial comparison again.", lang,
                           "入力や設定が変わったか確認できないため、部分比較を再実行してください。"))
         if partial is not None:
-            st.dataframe(partial["table"], use_container_width=True)
+            st.dataframe(partial["table"], width="stretch")
             partial_zip = io.BytesIO()
             with zipfile.ZipFile(partial_zip, "w") as partial_archive:
                 partial_archive.writestr("gene_comparison.csv", partial["csv"])
@@ -3232,7 +3258,7 @@ def _render_integration_ui(lang):
     st.divider()
     st.subheader(ui("Integrated evidence", lang, "統合エビデンス"))
     class_counts = genes["integration_class"].value_counts().rename_axis("class").reset_index(name="genes")
-    st.dataframe(class_counts, use_container_width=True)
+    st.dataframe(class_counts, width="stretch")
     plot_data = _integration_plot_data(genes, edges)
     exclusion_counts = (st.session_state.get("integration_provenance") or {}).get(
         "quadrant", {}
@@ -3245,7 +3271,7 @@ def _render_integration_ui(lang):
         )
         figure.add_hline(y=0, line_dash="dot")
         figure.add_vline(x=0, line_dash="dot")
-        st.plotly_chart(figure, use_container_width=True)
+        st.plotly_chart(figure, width="stretch")
     else:
         st.info(ui("No tested, mapped, non-mixed gene summaries are available for the quadrant.", lang,
                    "quadrantに表示できる検定済み・対応付け済み・非mixedのgene summaryがありません。"))
@@ -3266,7 +3292,7 @@ def _render_integration_ui(lang):
     if table_unit == "edge":
         st.warning(ui("Each peak–gene edge is retained; one gene can therefore appear more than once.", lang,
                       "peak–gene edgeは保持されるため、同じgeneが複数回表示されることがあります。"))
-    st.dataframe(source.loc[source["integration_class"].isin(selected_classes)], use_container_width=True)
+    st.dataframe(source.loc[source["integration_class"].isin(selected_classes)], width="stretch")
     if st.session_state.get("p7_id_mode", False):
         st.info(ui("Symbol-based enrichment and TF/motif integration are unavailable for this ID input.", lang,
                    "このID入力では遺伝子シンボルを使う濃縮解析とTF・motif解析は利用できません。"))
@@ -3318,7 +3344,7 @@ def _render_integration_ui(lang):
             status = library_result["status"]
             if status == "executed":
                 st.markdown(f"**{library_type}: {library_result['library']}**")
-                st.dataframe(library_result["results"], use_container_width=True)
+                st.dataframe(library_result["results"], width="stretch")
             elif status == "zero_overlap":
                 st.info(ui(f"{library_type}: no local pathway overlaps were found.", lang,
                            f"{library_type}: ローカル経路との重複は見つかりませんでした。"))
@@ -3365,11 +3391,10 @@ with tab_upload, tab_guard():
 </div>
 """, unsafe_allow_html=True)
             if st.button(ui("→ Start with a Single Study", lang),
-                         key="mode_single", use_container_width=True,
+                         key="mode_single", width="stretch",
                          type="primary" if _single_active else "secondary"):
                 if st.session_state.get("upload_mode") not in (None, "single"):
-                    reset_data_results()
-                    st.session_state["qc_filtered_df"] = None
+                    reset_rna_input_for_mode_switch()
                 st.session_state["upload_mode"] = "single"
                 st.rerun()
 
@@ -3385,12 +3410,11 @@ with tab_upload, tab_guard():
 </div>
 """, unsafe_allow_html=True)
             if st.button(ui("→ Start with Multiple Studies", lang),
-                         key="mode_multi", use_container_width=True,
+                         key="mode_multi", width="stretch",
                          disabled=st.session_state.get("p7_id_mode", False),
                          type="primary" if _multi_active else "secondary"):
                 if st.session_state.get("upload_mode") not in (None, "multi"):
-                    reset_data_results()
-                    st.session_state["qc_filtered_df"] = None
+                    reset_rna_input_for_mode_switch()
                 st.session_state["upload_mode"] = "multi"
                 st.rerun()
 
@@ -3524,7 +3548,7 @@ with tab_upload, tab_guard():
         ul, ur = st.columns([1, 1], gap="large")
         with ul:
             btn_text = ui('🧪 Try with Sample Data', lang, '🧪 サンプルデータで試す')
-            if st.button(btn_text, use_container_width=True, disabled=st.session_state.get("p7_id_mode", False)):
+            if st.button(btn_text, width="stretch", disabled=st.session_state.get("p7_id_mode", False)):
                 with st.status(ui("🎩 Loading...", lang)) as status:
                     cdf, meta = generate_sample_data()
                     duplicate_rows_merged = int(cdf.index.duplicated().sum())
@@ -3639,7 +3663,7 @@ with tab_upload, tab_guard():
                             counts_df = prepare_count_matrix(raw_df)
                         except (ValueError, TypeError, pd.errors.ParserError) as _input_error:
                             status.update(label=ui("❌ Invalid count matrix", lang), state="error", expanded=True)
-                            st.error(ui("Invalid count matrix: {error}", lang, error=_input_error))
+                            st.error(friendly_file_error(_input_error, lang) or ui("Invalid count matrix: {error}", lang, error=_input_error))
                         else:
                             for _event in _load_services:
                                 _event["input_outcome"] = "accepted"
@@ -3675,7 +3699,7 @@ with tab_upload, tab_guard():
                     c1.metric(t("genes", lang), f"{df.shape[0]:,}")
                     c2.metric(t("samples", lang), f"{df.shape[1]:,}")
                     c3.metric(t("qc_zeros", lang), f"{(df == 0).sum().sum() / df.size:.1%}")
-                st.dataframe(df.head(10), use_container_width=True)
+                st.dataframe(df.head(10), width="stretch")
                 ng = st.number_input(t("n_groups", lang), 2, 6, 2, key="n_groups_input")
                 gnames = [
                     st.text_input(ui("Group {number}", lang, number=i+1), f"G{i+1}", key=f"gn_{i}").strip()
@@ -3817,7 +3841,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                                 st.session_state["ia_coef_names"] = []
                                 st.session_state["ia_lasso_genes"] = []
                             st.session_state["metadata"] = _meta_updated
-                            st.dataframe(st.session_state["metadata"], use_container_width=True)
+                            st.dataframe(st.session_state["metadata"], width="stretch")
                             st.success(
                                 ui('✅ {value_0} additional variable(s) configured.', lang, '✅ {value_0}個の追加変数が設定されました。', value_0=len(_extra_var_names))
                             )
@@ -3892,13 +3916,13 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     if log_scale:
                         fig_lib.update_layout(yaxis_type="log")
                     fig_lib.update_layout(font=dict(family=sel_font, size=fig_font_sz))
-                    st.plotly_chart(fig_lib, use_container_width=True)
+                    st.plotly_chart(fig_lib, width="stretch")
                     det_genes = (qc_df > 0).sum(axis=0).reset_index()
                     det_genes.columns = ["Sample", "Detected Genes"]
                     fig_det = px.bar(det_genes, x="Sample", y="Detected Genes", title="Detected Genes per Sample",
                                      template=plotly_template, color="Sample")
                     fig_det.update_layout(font=dict(family=sel_font, size=fig_font_sz))
-                    st.plotly_chart(fig_det, use_container_width=True)
+                    st.plotly_chart(fig_det, width="stretch")
 
                 with qct2:
                     _lib_size_qc = qc_df.sum(axis=0)
@@ -3920,7 +3944,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                         template=plotly_template
                     )
                     fig_corr.update_layout(font=dict(family=sel_font, size=fig_font_sz))
-                    st.plotly_chart(fig_corr, use_container_width=True)
+                    st.plotly_chart(fig_corr, width="stretch")
 
                     # Top HVG（高分散遺伝子）でPCAを計算（DESeq2標準仕様に準拠）
                     _n_hvg = min(500, log_qc.shape[0])
@@ -3943,7 +3967,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                             yaxis_title=f"PC2 ({exp_var[1]:.1f}%)",
                             font=dict(family=sel_font, size=fig_font_sz)
                         )
-                        st.plotly_chart(fig_pca_qc, use_container_width=True)
+                        st.plotly_chart(fig_pca_qc, width="stretch")
             else:
                 st.info(t("upload_prompt", lang))
 
@@ -4012,7 +4036,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                 with _bc1:
                     st.info("💡 " + (ui('Apply settings (Species, ID mode) from the first study to all others.', lang, '最初のStudyの設定（種、IDモード）を他のすべてのStudyにコピーできます。')))
                 with _bc2:
-                    if st.button("✨ " + (ui('Apply to All', lang, '全Studyに適用')), key="multi_batch_apply", use_container_width=True):
+                    if st.button("✨ " + (ui('Apply to All', lang, '全Studyに適用')), key="multi_batch_apply", width="stretch"):
                         # Copy from _0 keys to _i keys
                         _base_sp = st.session_state.get("study_sp_0")
                         _base_id = st.session_state.get("study_idmode_0")
@@ -4442,7 +4466,7 @@ with tab_deg, tab_guard():
                         "stat": st.column_config.NumberColumn("stat", format="%.3f"),
                         "baseMean": st.column_config.NumberColumn("Base Mean", format="%.1f"),
                     },
-                    use_container_width=True
+                    width="stretch"
                 )
                 
                 # Removed Volcano and MA plots from here (available in Visualization tab)
@@ -4550,7 +4574,7 @@ with tab_deg, tab_guard():
                         st.warning(f"{md_text(_contrast_name)}: {md_text(_warning)}")
                     st.download_button(
                         f"📥 {_contrast_name}.csv",
-                        _res_dl.to_csv(),
+                        _res_dl.to_csv(lineterminator="\n"),
                         f"{_contrast_name}.csv",
                         help=ui("CSV does not include sample information; use the ZIP to keep it with the results.", lang,
                                 "CSVには検体数や警告が含まれません。結果と一緒に保存するにはZIPを使ってください。"),
@@ -4558,7 +4582,7 @@ with tab_deg, tab_guard():
                     )
                     _batch_bundle = io.BytesIO()
                     with zipfile.ZipFile(_batch_bundle, "w", zipfile.ZIP_DEFLATED) as _batch_zip:
-                        _batch_zip.writestr("results.csv", _res_dl.to_csv())
+                        _batch_zip.writestr("results.csv", _res_dl.to_csv(lineterminator="\n"))
                         _batch_zip.writestr("sample_information.json", json.dumps(
                             {"contrast": _contrast_name, "samples_by_condition": _res_dl.attrs.get("samples_by_condition"),
                              "warnings": _res_dl.attrs.get("warnings", [])}, ensure_ascii=False, indent=2))
@@ -5310,7 +5334,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
                     )
                     st.download_button(
                         "📥 " + (ui('Download interaction results CSV', lang, '交互作用解析結果 CSV')),
-                        _sig_ia.to_csv(),
+                        _sig_ia.to_csv(lineterminator="\n"),
                         "interaction_results.csv",
                         key="dl_ia_btn"
                     )
@@ -5694,7 +5718,7 @@ The Volcano Plot displays log2FoldChange (x-axis) and statistical significance �
             fig_v = plot_volcano_plotly(st.session_state["deg_results"], padj_t, lfc_t, up_color, down_color, template=plotly_template, font=sel_font, highlight_gene=hl, font_size=fig_font_sz)
             fig_v.update_layout(width=fig_width, height=fig_height, font=dict(family=sel_font, size=fig_font_sz))
             try:
-                event = st.plotly_chart(fig_v, use_container_width=True, config=plotly_config, on_select="rerun")
+                event = st.plotly_chart(fig_v, width="stretch", config=plotly_config, on_select="rerun")
                 sel_pts = []
                 if isinstance(event, dict):
                     sel_pts = event.get("selection", {}).get("points", [])
@@ -5711,7 +5735,7 @@ The Volcano Plot displays log2FoldChange (x-axis) and statistical significance �
                                   count=len(sel_genes), genes=", ".join(sel_genes[:10])))
                     st.session_state["custom_gene_list"] = sel_genes
             except TypeError:
-                st.plotly_chart(fig_v, use_container_width=True, config=plotly_config)
+                st.plotly_chart(fig_v, width="stretch", config=plotly_config)
             img_v = get_img_bytes(fig_v, img_format, img_dpi)
             if img_v: st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
         
@@ -5737,7 +5761,7 @@ The MA Plot shows mean expression (baseMean, x-axis, log scale) vs. log2FoldChan
             hl = st.session_state.get("search_q", "")
             fig_m = plot_ma_plotly(st.session_state["deg_results"], padj_t, lfc_t, up_color, down_color, template=plotly_template, font=sel_font, highlight_gene=hl, font_size=fig_font_sz)
             fig_m.update_layout(width=fig_width, height=fig_height, font=dict(family=sel_font, size=fig_font_sz))
-            st.plotly_chart(fig_m, use_container_width=True, config=plotly_config)
+            st.plotly_chart(fig_m, width="stretch", config=plotly_config)
             img_m = get_img_bytes(fig_m, img_format, img_dpi)
             if img_m: st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_m, f"ma_plot.{img_format}", key="dl_m_btn")
 
@@ -5814,7 +5838,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     width=fig_width, height=max(fig_height, top_n_h * 14)
                 )
                 fig_h.update_yaxes(tickfont_size=max(6, 130 // top_n_h))
-                st.plotly_chart(fig_h, use_container_width=True, config=plotly_config)
+                st.plotly_chart(fig_h, width="stretch", config=plotly_config)
                 img_h = get_img_bytes(fig_h, img_format, img_dpi)
                 if img_h:
                     st.download_button(ui("📥 Download heatmap ({format})", lang, format=img_format.upper()),
@@ -5910,7 +5934,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                                      width=fig_width, height=dynamic_height, showlegend=True)
                 fig_gp.for_each_annotation(lambda a: a.update(text=f"<b>{a.text.split('=')[-1]}</b>")) # 遺伝子名を太字に
                 
-                st.plotly_chart(fig_gp, use_container_width=True, config=plotly_config)
+                st.plotly_chart(fig_gp, width="stretch", config=plotly_config)
                 img_gp = get_img_bytes(fig_gp, img_format, img_dpi)
                 if img_gp:
                     file_name_gp = f"gene_plot_panel.{img_format}"
@@ -6451,7 +6475,7 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                     if img_c_tf:
                         st.download_button(ui("Download plot", lang), img_c_tf, f"tf_collectri.{img_format}", key="dl_ctr_btn")
                     st.download_button(ui("Download CSV (CollecTRI)", lang),
-                                       acts_c.to_csv(), "tf_collectri.csv", "text/csv", key="dl_ctr_csv")
+                                       acts_c.to_csv(lineterminator="\n"), "tf_collectri.csv", "text/csv", key="dl_ctr_csv")
 
                 with res_d_tab:
                     st.caption(ui("{count} TFs estimated (DoRothEA)", lang, count=acts_d.shape[1]))
@@ -6464,10 +6488,10 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                         if img_d_tf:
                             st.download_button(ui("Download plot", lang), img_d_tf, f"tf_dorothea.{img_format}", key="dl_dor_btn")
                     st.download_button(ui("Download CSV (DoRothEA)", lang),
-                                       acts_d.to_csv(), "tf_dorothea.csv", "text/csv", key="dl_dor_csv")
+                                       acts_d.to_csv(lineterminator="\n"), "tf_dorothea.csv", "text/csv", key="dl_dor_csv")
 
                 with res_cons_tab:
-                    shared_tfs = list(set(acts_c.columns) & set(acts_d.columns))
+                    shared_tfs = sorted(set(acts_c.columns) & set(acts_d.columns))
                     if len(shared_tfs) < 3:
                         st.warning(
                             ui("Not enough shared TFs between CollecTRI and DoRothEA to generate a consensus plot. "
@@ -6565,7 +6589,11 @@ This implementation does not estimate statistical confidence (no permutation-bas
                 up_ref = st.file_uploader(ui("Reference CSV (rows=genes, columns=cell types)", lang),
                                           type=["csv"], key="decon_ref_upload")
                 if up_ref is not None:
-                    ref_df_upload = pd.read_csv(up_ref, index_col=0)
+                    try:
+                        ref_df_upload = pd.read_csv(up_ref, index_col=0)
+                    except (ValueError, pd.errors.ParserError) as _ref_error:
+                        st.error(friendly_file_error(_ref_error, lang) or ui("Invalid reference file: {error}", lang, error=_ref_error))
+                        raise TabHalt
 
             _n_total_samples = st.session_state["counts_df"].shape[1] if st.session_state.get("counts_df") is not None else 0
             _decon_disabled = st.session_state.get("counts_df") is None
@@ -6709,7 +6737,7 @@ This implementation does not estimate statistical confidence (no permutation-bas
                 _dl_label = "Download CSV (scores)" if _is_builtin_res else "Download CSV (fractions)"
                 _dl_filename = "deconvolution_scores.csv" if _is_builtin_res else "deconvolution_fractions.csv"
                 st.download_button(_dl_label,
-                                   ciber_df.to_csv(), _dl_filename,
+                                   ciber_df.to_csv(lineterminator="\n"), _dl_filename,
                                    "text/csv", key="dl_dc_csv")
                 st.dataframe(
                     ciber_df,
@@ -6805,7 +6833,8 @@ with tab_meta, tab_guard():
     if len(_batch) >= 2:
         _provenance_values = [_batch_provenance.get(name) for name in _batch]
         if any(study is None for study in _provenance_values):
-            _meta_block_reason = ui("Study provenance is missing. Rerun Batch DEG in Multiple Studies mode.", lang)
+            _meta_block_reason = ui("Study provenance is missing: meta-analysis combines contrasts from independent studies, "
+                                    "so load the data in Multiple Studies mode and run Batch DEG there.", lang)
         elif len(set(_provenance_values)) != len(_provenance_values):
             _meta_block_reason = ui("Meta-analysis requires one contrast per independent study. Select only one contrast from each study and rerun Batch DEG.", lang)
     
@@ -6923,7 +6952,7 @@ with tab_meta, tab_guard():
                 ui('Meta padj threshold', lang, '統合p値の閾値'),
                 0.0, 1.0, 0.05, 0.005, key="meta_padj_t"
             )
-            _meta_run = st.button(ui('Plot', lang, 'プロット'), key="meta_plot_btn", type="primary", use_container_width=True)
+            _meta_run = st.button(ui('Plot', lang, 'プロット'), key="meta_plot_btn", type="primary", width="stretch")
         
         # 母数は統合した遺伝子のみ（検出スタディ数の条件を含む）
         _meta_padj_ui_series = bh_over_combined(_integrated_p, _detected_in_n >= _min_studies_ui)
@@ -6939,7 +6968,7 @@ with tab_meta, tab_guard():
         st.session_state["lfc_meta_matrix"] = _export_meta.copy()
         st.download_button(
             ui('📥 Download LFC Matrix CSV', lang, '📥 LFC統合マトリクス CSV'),
-            _export_meta.to_csv(),
+            _export_meta.to_csv(lineterminator="\n"),
             "lfc_integrated_matrix.csv",
             key="meta_dl_lfc"
         )
