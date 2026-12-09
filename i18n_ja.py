@@ -9,7 +9,7 @@ JA_UI_FALLBACK = {
     'Counts Per Million — library-size correction for visualization.': 'Counts Per Million — ライブラリサイズを補正して可視化します。',
     'Transcripts Per Million — gene-length correction for visualization. DEG uses raw counts; interpret cross-sample composition carefully.': 'Transcripts Per Million — 遺伝子長を補正して可視化します。DEGには生カウントが使われます。サンプル間の組成の比較には注意してください。',
     'Variance Stabilizing Transformation — a DESeq2-like PyDESeq2 transformation that may differ from the original DESeq2 implementation.': 'Variance Stabilizing Transformation — PyDESeq2によるDESeq2風の変換で、元のDESeq2の実装とは異なる場合があります。',
-    'Study provenance is missing. Rerun Batch DEG in Multiple Studies mode.': 'Studyの由来情報がありません。複数Studyモードでバッチ DEG を再実行してください。',
+    'Study provenance is missing: meta-analysis combines contrasts from independent studies, so load the data in Multiple Studies mode and run Batch DEG there.': 'Studyの由来情報がありません。メタ解析は独立したStudy間の比較を統合するため、複数Studyモードでデータを読み込み、そこでバッチ DEG を実行してください。',
     '📦 Download Results ZIP': '📦 結果ZIPをダウンロード',
     '→ Start with a Single Study': '→ 単一のStudyで始める',
     '→ Start with Multiple Studies': '→ 複数のStudyで始める',

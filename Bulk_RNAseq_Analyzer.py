@@ -974,6 +974,20 @@ def prepare_gene_lengths(raw_lengths):
     return numeric.astype(float)
 
 
+def select_length_column(frame):
+    """The length column of a gene-length table: the only data column, or the one named like 'length'.
+
+    Taking the first column blindly accepted a count matrix (or gene,start,end,length) as gene lengths.
+    """
+    if frame.shape[1] == 1:
+        return frame.iloc[:, 0]
+    named = [c for c in frame.columns if "length" in str(c).lower() or str(c).strip().lower() in ("len", "gene_len", "bp")]
+    if len(named) == 1:
+        return frame[named[0]]
+    raise ValueError("the file has several data columns; keep one column named 'length' (gene ID in the first column) "
+                     "- this looks like a different kind of file")
+
+
 def read_gene_length_frame(file_obj, sep):
     """Read a gene-length file with or without a header; raise ValueError on unreadable input."""
     file_obj.seek(0)
@@ -3521,14 +3535,14 @@ with tab_upload, tab_guard():
                     len_df = read_gene_length_frame(uploaded_lengths, lsep)
                 except (ValueError, TypeError) as _length_read_error:
                     st.session_state["gene_lengths"] = None
-                    st.error(ui("Invalid gene length data: {error}", lang, error=_length_read_error))
+                    st.error(friendly_file_error(_length_read_error, lang) or ui("Invalid gene length data: {error}", lang, error=_length_read_error))
                     len_df = None
                 # If no header, assume col 1 is ID, col 2 is length
                 if len_df is None:
                     pass
                 elif len(len_df.columns) >= 1:
                     try:
-                        _validated_lengths = prepare_gene_lengths(len_df.iloc[:, 0])
+                        _validated_lengths = prepare_gene_lengths(select_length_column(len_df))
                     except ValueError as _length_error:
                         st.session_state["gene_lengths"] = None
                         st.error(ui("Invalid gene length data: {error}", lang, error=_length_error))
@@ -3890,7 +3904,10 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     raise TabHalt
 
                 show_id_mapping_notice()
-                if st.session_state["metadata"] is not None:
+                _meta_ready = st.session_state["metadata"]
+                if _meta_ready is not None and _meta_ready["condition"].nunique() < 2:
+                    st.warning(ui("Only one group has samples. Assign samples to at least two groups before running DEG.", lang))
+                elif _meta_ready is not None:
                     st.success("✅ " + (ui("Data ready! Please go to the 'DEG' tab to run analysis.", lang, 'データ準備完了！上の『DEG Analysis』タブに移動して解析を実行してください。')))
 
                 # QC Dashboard

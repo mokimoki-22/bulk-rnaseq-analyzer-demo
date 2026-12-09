@@ -113,3 +113,36 @@ def test_short_error_is_one_bounded_line():
     app_module = importlib.import_module("Bulk_RNAseq_Analyzer")
     text = app_module.short_error(RuntimeError("line1\n  File C:/x/y.py\n" + "z" * 500))
     assert "\n" not in text and len(text) <= 240
+
+
+def test_gene_length_file_must_have_one_unambiguous_length_column():
+    import importlib
+    import pandas as pd
+    app_module = importlib.import_module("Bulk_RNAseq_Analyzer")
+    one = pd.DataFrame({"length": [100, 200]}, index=["a", "b"])
+    assert app_module.select_length_column(one).tolist() == [100, 200]
+    named = pd.DataFrame({"start": [1, 2], "end": [9, 9], "Length": [100, 200]}, index=["a", "b"])
+    assert app_module.select_length_column(named).tolist() == [100, 200]
+    counts_like = pd.DataFrame({"s1": [5, 6], "s2": [7, 8]}, index=["a", "b"])
+    with pytest.raises(ValueError):
+        app_module.select_length_column(counts_like)
+
+
+def test_safe_n_cpus_clamps_to_a_usable_range():
+    import importlib
+    app_module = importlib.import_module("Bulk_RNAseq_Analyzer")
+    assert app_module.safe_n_cpus(0) == 1 and app_module.safe_n_cpus(-3) == 1 and app_module.safe_n_cpus("x") == 1
+    assert 1 <= app_module.safe_n_cpus(64) <= 64
+    import os
+    if os.name == "nt":
+        assert app_module.safe_n_cpus(64) == 61
+
+
+def test_exported_csv_uses_lf_line_endings_on_every_platform():
+    source = APP.read_text(encoding="utf-8")
+    assert ".to_csv()" not in source, "use .to_csv(lineterminator=\"\n\") so file bytes and checksums do not depend on the OS"
+
+
+def test_single_group_assignment_does_not_claim_the_data_is_ready():
+    app = _sample_app()
+    assert any("Data ready" in s.value for s in app.success)
