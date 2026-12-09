@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 # Characters that start a link, image, autolink or raw HTML in Markdown.  Emphasis characters (* _) cannot inject
 # anything and are left alone so that ordinary names such as Treatment_A stay readable in the exported log.
-_MARKDOWN_ACTIVE = "\`[]<>!"
+_MARKDOWN_ACTIVE = "\\`[]<>!$"
 
 
 def html_text(value: object) -> str:

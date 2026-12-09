@@ -43,3 +43,18 @@ def test_bed_export_rejects_whitespace_in_names():
                           "padj": [0.01], "log2FoldChange": [2.0], "padj_is_na": [False], "lfc_is_na": [False]})
     with pytest.raises(ValueError, match="whitespace"):
         brim_atac.export_peaks_as_bed(frame, "all", {"padj": 0.05, "log2FoldChange": 1.0})
+
+
+def test_markdown_escape_covers_dollar_and_backslash():
+    bs = chr(92)
+    assert md_text("Ctrl $5 vs Drug $10") == f"Ctrl {bs}$5 vs Drug {bs}$10"      # would otherwise render as math
+    assert md_text(f"a{bs}b") == f"a{bs}{bs}b"
+    assert md_text("`code`") == f"{bs}`code{bs}`"
+
+
+def test_the_helper_module_imports_without_warnings():
+    import subprocess
+    import sys
+    result = subprocess.run([sys.executable, "-W", "error", "-c", "import brim_safe_text"], cwd=ROOT,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

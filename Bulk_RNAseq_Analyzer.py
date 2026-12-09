@@ -3640,7 +3640,7 @@ with tab_upload:
                         if st.session_state.get(f"gs_{_sample}") in _renamed:
                             st.session_state[f"gs_{_sample}"] = _renamed[st.session_state[f"gs_{_sample}"]]
                 st.session_state["_previous_group_names"] = list(gnames)
-                sample_map = {s: st.selectbox(ui("Assign {sample}", lang, sample=s), gnames, key=f"gs_{s}") for s in df.columns}
+                sample_map = {s: st.selectbox(ui("Assign {sample}", lang, sample=md_text(s)), gnames, key=f"gs_{s}") for s in df.columns}
                 _new_metadata = pd.DataFrame.from_dict(
                     sample_map, orient="index", columns=["condition"]
                 )
@@ -3805,7 +3805,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     st.stop()
 
                 if st.session_state["metadata"] is not None:
-                    st.success("✅ " + (ui("Data ready! Please go to the 'DEG' tab to run analysis.", lang, 'データ準備完了！上の『DEG』タブに移動して解析を実行してください。')))
+                    st.success("✅ " + (ui("Data ready! Please go to the 'DEG' tab to run analysis.", lang, 'データ準備完了！上の『DEG Analysis』タブに移動して解析を実行してください。')))
 
                 # QC Dashboard
                 st.divider()
@@ -4185,7 +4185,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                 _meta_m["batch"].value_counts().rename_axis("Study").reset_index(name="Samples"),
                 width="stretch"
             )
-            st.success("✅ " + (ui("Data ready! Please go to the 'DEG' tab to run analysis.", lang, 'データ準備完了！上の『DEG』タブに移動して解析を実行してください。')))
+            st.success("✅ " + (ui("Data ready! Please go to the 'DEG' tab to run analysis.", lang, 'データ準備完了！上の『DEG Analysis』タブに移動して解析を実行してください。')))
 
 # TAB 2: DEG
 with tab_multiomics:
@@ -4353,7 +4353,7 @@ with tab_deg:
                                                    f"Up: {int(up_mask(res, padj_t, lfc_t).sum())}, Down: {int(down_mask(res, padj_t, lfc_t).sum())}")
                             status.update(label="Analysis Complete!", state="complete", expanded=False)
                         st.balloons()
-                        st.success("✅ " + (ui("Analysis complete! Check results in the 'Visualization' or 'Network' tab.", lang, '解析完了！『Visualization』または『Network』タブで結果を確認してください。')))
+                        st.success("✅ " + (ui("Analysis complete! Check results in the 'Visualization' or 'Network' tab.", lang, '解析完了！『可視化』または『ネットワーク』タブで結果を確認してください。')))
                         st.rerun()
                     except Exception as e:
                         st.session_state["deg_results"] = None
@@ -4362,7 +4362,7 @@ with tab_deg:
         with dr:
             if st.session_state["deg_results"] is not None:
                 res = st.session_state["deg_results"]
-                st.success(ui("Contrast: {contrast}", lang, contrast=st.session_state['last_contrast']))
+                st.success(ui("Contrast: {contrast}", lang, contrast=md_text(st.session_state['last_contrast'])))
                 for warning in res.attrs.get("warnings", []):
                     st.warning(warning)
                 st.caption(ui("Note: for genes with very low counts, PyDESeq2 (used here) may report somewhat larger standard errors and p-values than R DESeq2 because it does not apply a lower bound to the expected count in the Wald test. In addition, its dispersion trend fit differs slightly from R DESeq2 and can give dispersions a few percent lower, which may shift the log2 fold change of very low-count genes slightly. Treat results for very low-count genes with caution.", lang,
@@ -4425,12 +4425,12 @@ with tab_deg:
             _batch_cols = st.columns(min(3, len(_all_pairs)))
             for _pi, (_pr, _pt) in enumerate(_all_pairs):
                 with _batch_cols[_pi % 3]:
-                    if st.checkbox(f"{_pt} vs {_pr}", value=True, key=f"batch_chk_{_pr}_{_pt}"):
+                    if st.checkbox(f"{md_text(_pt)} vs {md_text(_pr)}", value=True, key=f"batch_chk_{_pr}_{_pt}"):
                         _selected_pairs.append((_pr, _pt))
 
             if st.button(ui('⚡ Run All Selected', lang, '⚡ 選択したペアを一括実行'), type="primary", key="batch_run_btn"):
                 if not _selected_pairs:
-                    st.warning(ui('Please select at least one pair.', lang, '少なくとも1つのペアを選択してください。/ Select at least one pair.'))
+                    st.warning(ui('Please select at least one pair.', lang, '少なくとも1つのペアを選択してください。'))
                 else:
                     _batch_results = {}
                     _batch_provenance = {}
@@ -4454,7 +4454,7 @@ with tab_deg:
                                 log_analysis("Batch DEG", f"Contrast: {_bt} vs {_br}, padj threshold {padj_t}, |log2FC| threshold {lfc_t}, Up: {_up}, Down: {_dn}")
                             except Exception as _be:
                                 st.write(f"❌ {md_text(_bt)} vs {md_text(_br)}: {md_text(_be)}")
-                        _batch_status.update(label="完了 / Done", state="complete", expanded=False)
+                        _batch_status.update(label=ui("Done", lang, "完了"), state="complete", expanded=False)
 
                     st.session_state["batch_deg_results"] = _batch_results
                     st.session_state["batch_deg_provenance"] = _batch_provenance
@@ -4590,7 +4590,7 @@ with tab_deg:
                         st.info(ui("💡 Multi Study mode: Venn will use the already-computed batch DEG results.", lang))
                 else:
                     if _is_jp:
-                        st.warning("⚠️ 先に上の「Run All Selected」で各StudyのDEGを実行してください。")
+                        st.warning("⚠️ 先に上の「選択したペアを一括実行」で各StudyのDEGを実行してください。")
                     else:
                         st.warning(ui("⚠️ Please run 'Run All Selected' above before drawing the Venn diagram.", lang))
 
@@ -4624,7 +4624,7 @@ with tab_deg:
 
                         if _missing:
                             _warn_msg = (
-                                ui("DEG results not found for: {value_0}. Please run 'Run All Selected' first.", lang, '以下のグループのDEG結果が見つかりません: {value_0}。先に「Run All Selected」で一括DEGを実行してください。', value_0=', '.join(_missing))
+                                ui("DEG results not found for: {value_0}. Please run 'Run All Selected' first.", lang, '以下のグループのDEG結果が見つかりません: {value_0}。先に「選択したペアを一括実行」で一括DEGを実行してください。', value_0=', '.join(_missing))
                             )
                             st.warning(_warn_msg)
                         if len(_deg_sets_new) >= 2:
@@ -5538,7 +5538,7 @@ with tab_viz:
                         _palette = sns.color_palette("husl", len(_conds)).as_hex()
                         _custom_colors = st.session_state.get("custom_cond_colors", {})
                         for i, cond in enumerate(_conds):
-                            _custom_colors[cond] = st.color_picker(f"Color for {cond}", _custom_colors.get(cond, _palette[i]), key=f"viz_c_{cond}_{key_suffix}")
+                            _custom_colors[cond] = st.color_picker(f"Color for {md_text(cond)}", _custom_colors.get(cond, _palette[i]), key=f"viz_c_{cond}_{key_suffix}")
                         st.session_state["custom_cond_colors"] = _custom_colors
                 
                 with st.container():
@@ -5641,7 +5641,7 @@ The Volcano Plot displays log2FoldChange (x-axis) and statistical significance �
             except TypeError:
                 st.plotly_chart(fig_v, use_container_width=True, config=plotly_config)
             img_v = get_img_bytes(fig_v, img_format, img_dpi)
-            if img_v: st.download_button(f"📥 {t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
+            if img_v: st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
         
         with m_tab:
             sel_font, img_format, img_dpi, up_color, down_color, fig_width, fig_height, fig_font_sz = render_plot_settings("m")
@@ -5667,7 +5667,7 @@ The MA Plot shows mean expression (baseMean, x-axis, log scale) vs. log2FoldChan
             fig_m.update_layout(width=fig_width, height=fig_height, font=dict(family=sel_font, size=fig_font_sz))
             st.plotly_chart(fig_m, use_container_width=True, config=plotly_config)
             img_m = get_img_bytes(fig_m, img_format, img_dpi)
-            if img_m: st.download_button(f"📥 {t('dl_plot', lang)} ({img_format.upper()})", img_m, f"ma_plot.{img_format}", key="dl_m_btn")
+            if img_m: st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_m, f"ma_plot.{img_format}", key="dl_m_btn")
 
 
 
@@ -5888,7 +5888,7 @@ with tab_network:
                     _palette = sns.color_palette("husl", len(_conds)).as_hex()
                     _custom_colors = st.session_state.get("custom_cond_colors", {})
                     for i, cond in enumerate(_conds):
-                        _custom_colors[cond] = st.color_picker(f"Color for {cond}", _custom_colors.get(cond, _palette[i]), key=f"net_c_{cond}")
+                        _custom_colors[cond] = st.color_picker(f"Color for {md_text(cond)}", _custom_colors.get(cond, _palette[i]), key=f"net_c_{cond}")
                     st.session_state["custom_cond_colors"] = _custom_colors
             
             with st.container():
@@ -5997,7 +5997,7 @@ with tab_network:
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
-                    st.download_button(f"📥 {t('dl_plot', lang)} ({img_format.upper()})", img, f"kegg_plot.{img_format}", key="dl_kegg_btn")
+                    st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"kegg_plot.{img_format}", key="dl_kegg_btn")
                 else:
                     st.error(f"⚠️ {t('format', lang)}: {img_format.upper()} Error. Kaleido needs a restart.")
                 
@@ -6083,7 +6083,7 @@ with tab_network:
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
-                    st.download_button(f"📥 {t('dl_plot', lang)} ({img_format.upper()})", img, f"go_plot.{img_format}", key="dl_go_btn")
+                    st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"go_plot.{img_format}", key="dl_go_btn")
                 else:
                     st.error(f"⚠️ {t('format', lang)}: {img_format.upper()} Error. Kaleido needs a restart.")
                 
@@ -6159,7 +6159,7 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
-                    st.download_button(f"📥 {t('dl_plot', lang)} ({img_format.upper()})", img, f"gsea_plot.{img_format}", key="dl_gsea_btn")
+                    st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"gsea_plot.{img_format}", key="dl_gsea_btn")
                 else:
                     st.error(f"⚠️ {t('format', lang)}: {img_format.upper()} Error. Kaleido needs a restart.")
                 

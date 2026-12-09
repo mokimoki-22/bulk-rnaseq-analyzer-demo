@@ -332,7 +332,7 @@ TRANSLATIONS = {
     "pubmed_link":   {"en": "Search in PubMed", "ja": "PubMedで検索", "zh_CN": "在 PubMed 中搜索", "zh_TW": "在 PubMed 中搜索", "es": "Buscar en PubMed"},
     "logfc_threshold": {"en": "log2FC Threshold", "ja": "log2FC 閾値", "zh_CN": "log2FC 阈值", "zh_TW": "log2FC 閾值", "es": "Umbral de log2FC"},
     "search_btn": {"en": "Search", "ja": "検索実行", "zh_CN": "搜索", "zh_TW": "搜尋", "es": "Buscar"},
-    "pval_threshold": {"en": "p-value Threshold", "ja": "p-value 閾値", "zh_CN": "p-value 阈值", "zh_TW": "p-value 阈值", "es": "Umbral de valor p"},
+    "pval_threshold": {"en": "p-value Threshold", "ja": "p-value 閾値", "zh_CN": "p-value 阈值", "zh_TW": "p-value 閾值", "es": "Umbral de valor p"},
     "heatmap_n_genes": {"en": "Number of genes in heatmap", "ja": "ヒートマップに表示する遺伝子数", "zh_CN": "热图中的基因数量", "zh_TW": "熱圖中的基因數量", "es": "Número de genes en el mapa de calor"},
     "dl_all_zip":    {"en": "📦 Download All Results (ZIP)", "ja": "📦 すべての結果を保存 (ZIP)", "zh_CN": "📦 下载所有结果 (ZIP)", "zh_TW": "📦 下載所有結果 (ZIP)", "es": "📦 Descargar todos los resultados (ZIP)"},
     "local_save_header": {"en": "📍 Local Save (Experimental)", "ja": "📍 ローカル保存 (PC直接)", "zh_CN": "📍 本地保存", "zh_TW": "📍 本地保存", "es": "📍 Guardar localmente"},
