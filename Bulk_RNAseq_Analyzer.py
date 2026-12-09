@@ -4707,6 +4707,7 @@ with tab_deg, tab_guard():
                     else:
                         st.warning(ui("⚠️ Please run 'Run All Selected' above before drawing the Venn diagram.", lang))
 
+            _venn_signature = (st.session_state.get("upload_mode", "single"), str(ref), tuple(v_sel), str(_venn_dir))
             if st.button(t("venn_run_btn", lang)) and len(v_sel) >= 2:
                 try:
                     _upload_mode_venn = st.session_state.get("upload_mode", "single")
@@ -4720,9 +4721,9 @@ with tab_deg, tab_guard():
                         _missing = []
                         for _g in v_sel:
                             # Find a contrast key that starts with this group name
-                            _matched_key = next(
-                                (k for k in _batch_res if k.startswith(f"{_g}_vs_")), None
-                            )
+                            _candidates = [k for k in _batch_res if k.startswith(f"{_g}_vs_")]
+                            _matched_key = (f"{_g}_vs_{ref}" if f"{_g}_vs_{ref}" in _batch_res
+                                            else _candidates[0] if len(_candidates) == 1 else None)
                             if _matched_key:
                                 _res_vs = _batch_res[_matched_key]
                                 if _venn_dir == "up":
@@ -4743,6 +4744,7 @@ with tab_deg, tab_guard():
                         if len(_deg_sets_new) >= 2:
                             st.session_state["venn_deg_sets"] = _deg_sets_new
                             st.session_state["venn_v_sel"]    = list(_deg_sets_new.keys())
+                            st.session_state["venn_signature"] = _venn_signature
                         elif not _missing:
                             st.warning(ui("At least two groups with DEG results are needed.", lang, "DEG結果のあるグループが2つ以上必要です。"))
                     else:
@@ -4759,11 +4761,19 @@ with tab_deg, tab_guard():
                                 _deg_sets_new[g] = set(select_genes(_res_g, padj_t, lfc_t, "all"))
                         st.session_state["venn_deg_sets"] = _deg_sets_new
                         st.session_state["venn_v_sel"]    = v_sel
+                        st.session_state["venn_signature"] = _venn_signature
 
                 except Exception as e:
                     st.error(ui("Venn/UpSet error: {error}", lang, error=e))
 
             # ── 描画・遺伝子テーブル・KEGG/GO ────────────────────────────
+            if st.session_state.get("venn_deg_sets") and st.session_state.get("venn_signature") != _venn_signature:
+                st.session_state["venn_deg_sets"] = None
+                st.session_state["venn_v_sel"] = None
+                st.session_state["venn_enr_kegg"] = None
+                st.session_state["venn_enr_go"] = None
+                st.info(ui("The reference, groups or direction changed since the diagram was generated. Click the generate button again.", lang,
+                           "基準群・群の選択・方向が変わりました。もう一度生成ボタンを押してください。"))
             if (st.session_state.get("venn_deg_sets") and st.session_state.get("venn_v_sel")
                     and len([k for k in st.session_state["venn_deg_sets"] if k in st.session_state["venn_v_sel"]]) >= 2):
                 from itertools import combinations as _combs
@@ -5821,8 +5831,10 @@ Displays normalized expression of the top N significant DEGs across all samples 
             )
             
             # Select top N by padj
-            top_genes = _drop_untested_rows(res_h.dropna(subset=["padj"]), ("padj_is_na", "lfc_is_na")).sort_values("padj").head(top_n_h).index
-            top_genes = [g for g in top_genes if g in norm_cnt.index]
+            _sig_h = res_h.loc[select_genes(res_h, padj_t, lfc_t, "all")]
+            _sig_h = _sig_h.assign(_abs_lfc=_sig_h["log2FoldChange"].abs())
+            _sig_h = _sig_h.sort_values(["padj", "_abs_lfc"], ascending=[True, False], kind="mergesort")
+            top_genes = [g for g in _sig_h.head(top_n_h).index if g in norm_cnt.index]
             if top_genes:
                 hm_df = norm_cnt.loc[top_genes]
                 
@@ -5832,7 +5844,9 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     hm_df = hm_df.T.groupby(meta_h["condition"]).mean().T
 
                 # Z-score normalise per gene
-                hm_z = hm_df.subtract(hm_df.mean(axis=1), axis=0).divide(hm_df.std(axis=1).replace(0, 1), axis=0)
+                _hm_sd = hm_df.std(axis=1)
+                _hm_sd = _hm_sd.mask(_hm_sd <= 1e-9 * (1 + hm_df.abs().mean(axis=1)), 1.0)      # constant genes -> z = 0, not noise
+                hm_z = hm_df.subtract(hm_df.mean(axis=1), axis=0).divide(_hm_sd, axis=0)
                 _hm_norm_label_map = {
                     "log1p": "log1p(CPM)-normalised",
                     "CPM":   "CPM-normalised",
@@ -7036,7 +7050,7 @@ with tab_meta, tab_guard():
                 # ---- 2-6. Venn / UpSet (自動切替) ----
                 st.divider()
                 _deg_sets = {
-                    _cn: set(_sig_bool[_sig_bool[_cn]].index)
+                    _cn: set(_sig_bool.loc[_keep][_sig_bool.loc[_keep][_cn]].index)
                     for _cn in _contrast_names
                 }
                 _dir_label = _meta_dir_labels[_meta_dir]

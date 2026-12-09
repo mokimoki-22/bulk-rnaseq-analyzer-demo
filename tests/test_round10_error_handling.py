@@ -162,3 +162,41 @@ def test_new_round10_messages_have_japanese_text(english):
 def test_zh_fonts_match_the_language_selector_labels():
     source = APP.read_text(encoding="utf-8")
     assert '"简体": ("Noto Sans SC"' in source and '"繁體": ("Noto Sans TC"' in source
+
+
+def _deg_app():
+    app = _sample_app()
+    app.selectbox(key="deg_ref_single").set_value("Control").run(timeout=180)
+    app.selectbox(key="deg_test_single").set_value("Treatment_A").run(timeout=180)
+    app.button(key="deg_analyze_btn").click().run(timeout=180)
+    return app
+
+
+def test_top_n_heatmap_shows_only_significant_genes():
+    import plotly.express as px
+    import brim_significance as sig
+    captured = {}
+    original = px.imshow
+
+    def spy(frame, *args, **kwargs):
+        if hasattr(frame, "index") and len(frame.index) > 3 and "z" not in captured:
+            captured["index"] = list(frame.index)
+        return original(frame, *args, **kwargs)
+
+    with patch.object(px, "imshow", spy):
+        app = _deg_app()
+        app.slider(key="heatmap_n").set_value(200).run(timeout=180)
+        assert not app.exception
+        significant = set(sig.select_genes(app.session_state["deg_results"], 0.05, 1.0, "all"))
+        shown = captured.get("index", [])
+        assert shown and set(shown) <= significant and len(shown) == len(significant)
+
+
+def test_venn_diagram_is_dropped_when_its_direction_changes():
+    app = _deg_app()
+    venn = [b for b in app.button if "Venn" in (b.label or "")][0]
+    venn.click().run(timeout=300)
+    assert app.session_state["venn_deg_sets"]
+    app.radio(key="venn_dir_filter").set_value("up").run(timeout=180)
+    assert not app.session_state["venn_deg_sets"]
+    assert any("changed since the diagram" in i.value for i in app.info)
