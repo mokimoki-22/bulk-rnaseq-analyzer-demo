@@ -1010,5 +1010,8 @@ def export_peaks_as_bed(dar_df: pd.DataFrame, direction: str,
         else:
             selected = selected.loc[selected["log2FoldChange"].le(-lfc)
                                     & selected["log2FoldChange"].lt(0)]
+    for column in ("chrom", "peak_id"):
+        if selected[column].astype(str).str.contains(r"\s", regex=True).any():
+            raise ValueError(f"BED export requires {column} values without whitespace (tab, space or line breaks).")
     return "".join(f"{row.chrom}\t{int(row.start)}\t{int(row.end)}\t{row.peak_id}\n"
                    for row in selected.itertuples(index=False))

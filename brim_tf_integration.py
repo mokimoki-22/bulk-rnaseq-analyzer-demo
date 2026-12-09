@@ -338,7 +338,9 @@ def attach_tf_activity(
                 record["tf_activity_status"] = "not_estimated"
             else:
                 column = pd.to_numeric(scores[tf_symbol], errors="coerce")
-                if not np.isfinite(column.to_numpy(dtype=float)).all():
+                # Only the samples of this contrast matter; a non-finite score in an ignored third group must not
+                # make the TF "not estimated".
+                if not np.isfinite(column.loc[list(reference_samples) + list(test_samples)].to_numpy(dtype=float)).all():
                     record["tf_activity_status"] = "not_estimated"
                 else:
                     ref_values = column.loc[reference_samples].to_numpy(dtype=float)
@@ -376,6 +378,11 @@ def count_supported_axes(tf_table: pd.DataFrame, alpha: float = 0.05) -> pd.Data
     evaluable.  The tie-break uses the single target-enrichment axis.
     """
     needed = {"target_enrichment_padj", "n_targets_in_set", "tf_expression_status", "tf_activity_status", "tf_symbol"}
+    if tf_table.empty:
+        # No TF was tested (for example every TF has fewer targets than the minimum): an empty result, not an error.
+        tf_table = tf_table.copy()
+        for column in needed.difference(tf_table.columns):
+            tf_table[column] = pd.Series(dtype=object)
     if needed.difference(tf_table.columns):
         raise TFIntegrationError("The TF table is missing axis columns: " + ", ".join(sorted(needed.difference(tf_table.columns))))
     if not np.isfinite(float(alpha)) or not 0 <= float(alpha) <= 1:

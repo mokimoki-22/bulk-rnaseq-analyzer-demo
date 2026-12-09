@@ -18,6 +18,7 @@ import brim_integration_enrichment
 import brim_motif_import
 import brim_multiomics
 import brim_provenance
+from brim_safe_text import html_text, md_text, ncbi_gene_url
 from brim_significance import direction_masks, down_mask, select_genes, significant_mask, up_mask
 import brim_tf_integration
 from scipy import stats
@@ -493,6 +494,20 @@ def reset_threshold_dependent_results():
     reset_contrast_results(clear_rna_contrast=False)
     for key in ("venn_deg_sets", "venn_v_sel", "venn_enr_kegg", "venn_enr_go"):
         st.session_state[key] = None
+
+
+def opposite_orientation_contrasts(contrast_names):
+    """Contrast keys '<test>_vs_<reference>' in which the same two group names (study prefix removed) appear in
+    both orders; their log2FC have opposite meaning and must not be combined without flipping one."""
+    pairs = {}
+    for name in contrast_names:
+        test, separator, reference = str(name).partition("_vs_")
+        if not separator:
+            continue
+        strip = lambda text: re.sub(r"^\[[^\]]*\]\s*", "", text).strip()
+        pairs.setdefault((strip(test), strip(reference)), []).append(name)
+    return sorted(name for (test, reference), names in pairs.items() if (reference, test) in pairs
+                  for name in names)
 
 
 def bh_over_combined(p_values, eligible):
@@ -1259,7 +1274,7 @@ def build_analysis_notebook():
         return None
     nb_md = "# Analysis Notebook\n\n"
     for entry in st.session_state["analysis_log"]:
-        nb_md += f"### [{entry['time']}] {entry['action']}\n{entry['details']}\n\n"
+        nb_md += f"### [{entry['time']}] {md_text(entry['action'])}\n{md_text(entry['details'])}\n\n"
     return nb_md
 
 
@@ -1325,7 +1340,7 @@ def collect_all_results():
                 "duplicate_gene_rows_merged": st.session_state.get("sample_duplicate_gene_rows_merged", 0),
                 "duplicate_gene_aggregation": "sum by gene symbol",
             }
-        if (not st.session_state.get("is_sample_data") and st.session_state.get("upload_mode") == "single"
+        if (not st.session_state.get("is_sample_data") and st.session_state.get("upload_mode") in ("single", "multi")
                 and st.session_state.get("sample_duplicate_gene_rows_merged", 0)):
             inputs["rna"]["duplicate_gene_rows_merged"] = st.session_state["sample_duplicate_gene_rows_merged"]
             inputs["rna"]["duplicate_gene_aggregation"] = "sum by gene identifier"
@@ -2980,8 +2995,9 @@ def _render_tf_level3_ui(genes, lang):
                 st.dataframe(pd.DataFrame(imported["unmatched"]["unmatched"]), use_container_width=True)
         st.dataframe(imported["tf_table"], use_container_width=True)
     if imports:
-        known = pd.concat([run["table"][["tf_symbol"]] for run in runs.values() if run.get("status") == "executed"
-                           and not run["table"].empty], ignore_index=True) if runs else pd.DataFrame({"tf_symbol": []})
+        _known_tables = [run["table"][["tf_symbol"]] for run in runs.values()
+                         if run.get("status") == "executed" and not run["table"].empty]
+        known = pd.concat(_known_tables, ignore_index=True) if _known_tables else pd.DataFrame({"tf_symbol": []})
         only = brim_motif_import.motif_only_tfs(known, imports, brim_motif_import.PEAK_SETS, float(alpha))
         if not only.empty:
             st.markdown("**" + ui("TFs found only in the motif result", lang, "motif結果にだけあるTF") + "**")
@@ -3975,6 +3991,16 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     except Exception:
                         _sample_cols = []
 
+                    # Renaming a group must carry its samples along (as in single mode); otherwise every
+                    # selectbox of the renamed group falls back to group 1.
+                    _prev_gnames = st.session_state.get(f"_prev_study_gnames_{_i}")
+                    if _prev_gnames and len(_prev_gnames) == len(_gnames):
+                        _renamed_groups = {_o: _n for _o, _n in zip(_prev_gnames, _gnames) if _o != _n and _o not in _gnames}
+                        for _sc_name in _sample_cols:
+                            _state_key = f"study_gs_{_i}_{_sc_name}"
+                            if st.session_state.get(_state_key) in _renamed_groups:
+                                st.session_state[_state_key] = _renamed_groups[st.session_state[_state_key]]
+                    st.session_state[f"_prev_study_gnames_{_i}"] = list(_gnames)
                     _sample_assign = {}
                     if _sample_cols:
                         st.markdown(ui('**Sample → group assignment**', lang, '**サンプル → 群割り当て / Sample → group assignment**'))
@@ -4032,6 +4058,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                 _all_meta   = []
                 _all_conds  = []
                 _loaded_names = []
+                _multi_duplicate_rows = 0
                 _load_sources = []
                 _load_mapping = []
 
@@ -4068,6 +4095,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                                               mapped=len(_map2), total=len(set(_ids2))))
                             _raw.index = [_map2.get(_x, _x) for _x in _ids2]
 
+                        _multi_duplicate_rows += int(pd.Index([_x.strip() if isinstance(_x, str) else _x for _x in _raw.index]).duplicated().sum())
                         try:
                             _cnt = prepare_count_matrix(_raw)
                         except (ValueError, TypeError) as _input_error:
@@ -4128,7 +4156,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     st.session_state["sp"]               = _study_configs[0]["sp"]
                     st.session_state["upload_mode"]      = "multi"
                     st.session_state["is_sample_data"]   = False
-                    st.session_state["sample_duplicate_gene_rows_merged"] = 0
+                    st.session_state["sample_duplicate_gene_rows_merged"] = _multi_duplicate_rows
                     st.session_state["last_validation_df"] = _merged_counts
 
                     _sts.update(label=f"✅ {len(_loaded_names)} studies loaded!", state="complete", expanded=False)
@@ -4411,7 +4439,7 @@ with tab_deg:
                     with st.status(ui("🎩 Running batch analysis for {count} pairs...", lang,
                                       count=len(_selected_pairs)), expanded=True) as _batch_status:
                         for _br, _bt in _selected_pairs:
-                            st.write(f"⏳ {_bt} vs {_br}...")
+                            st.write(f"⏳ {md_text(_bt)} vs {md_text(_br)}...")
                             try:
                                 _res_batch = run_deg(_data_batch, st.session_state["metadata"], _br, _bt, n_cpus=st.session_state.get("n_cores", 1))
                                 _contrast_key = f"{_bt}_vs_{_br}"
@@ -4422,10 +4450,10 @@ with tab_deg:
                                 _batch_provenance[_contrast_key] = _contrast_studies[0] if len(_contrast_studies) == 1 else None
                                 _up = int(up_mask(_res_batch, padj_t, lfc_t).sum())
                                 _dn = int(down_mask(_res_batch, padj_t, lfc_t).sum())
-                                st.write(f"✅ {_bt} vs {_br}: Up={_up}, Down={_dn}")
+                                st.write(f"✅ {md_text(_bt)} vs {md_text(_br)}: Up={_up}, Down={_dn}")
                                 log_analysis("Batch DEG", f"Contrast: {_bt} vs {_br}, padj threshold {padj_t}, |log2FC| threshold {lfc_t}, Up: {_up}, Down: {_dn}")
                             except Exception as _be:
-                                st.write(f"❌ {_bt} vs {_br}: {_be}")
+                                st.write(f"❌ {md_text(_bt)} vs {md_text(_br)}: {md_text(_be)}")
                         _batch_status.update(label="完了 / Done", state="complete", expanded=False)
 
                     st.session_state["batch_deg_results"] = _batch_results
@@ -4444,7 +4472,7 @@ with tab_deg:
                     st.markdown(ui("**Download Batch Results**", lang))
                 for _contrast_name, _res_dl in st.session_state["batch_deg_results"].items():
                     for _warning in _res_dl.attrs.get("warnings", []):
-                        st.warning(f"{_contrast_name}: {_warning}")
+                        st.warning(f"{md_text(_contrast_name)}: {md_text(_warning)}")
                     st.download_button(
                         f"📥 {_contrast_name}.csv",
                         _res_dl.to_csv(),
@@ -4571,8 +4599,9 @@ with tab_deg:
                     _upload_mode_venn = st.session_state.get("upload_mode", "single")
                     _batch_res = st.session_state.get("batch_deg_results", {})
 
-                    if _upload_mode_venn == "multi" and _batch_res:
-                        # Multi Study mode: use already-computed batch_deg_results
+                    if _upload_mode_venn == "multi":
+                        # Multi Study mode: use already-computed batch_deg_results.  Never fall through to the
+                        # single-study branch: it would run a cross-study contrast (study fully confounded with group).
                         # Match v_sel group names to contrast keys (e.g. "AD_vs_Control")
                         _deg_sets_new = {}
                         _missing = []
@@ -4598,9 +4627,11 @@ with tab_deg:
                                 ui("DEG results not found for: {value_0}. Please run 'Run All Selected' first.", lang, '以下のグループのDEG結果が見つかりません: {value_0}。先に「Run All Selected」で一括DEGを実行してください。', value_0=', '.join(_missing))
                             )
                             st.warning(_warn_msg)
-                        if _deg_sets_new:
+                        if len(_deg_sets_new) >= 2:
                             st.session_state["venn_deg_sets"] = _deg_sets_new
                             st.session_state["venn_v_sel"]    = list(_deg_sets_new.keys())
+                        elif not _missing:
+                            st.warning(ui("At least two groups with DEG results are needed.", lang, "DEG結果のあるグループが2つ以上必要です。"))
                     else:
                         # Single Study mode: run DEG on the fly as before
                         data_to_analyze = active_counts_df()
@@ -4620,7 +4651,8 @@ with tab_deg:
                     st.error(ui("Venn/UpSet error: {error}", lang, error=e))
 
             # ── 描画・遺伝子テーブル・KEGG/GO ────────────────────────────
-            if st.session_state.get("venn_deg_sets") and st.session_state.get("venn_v_sel"):
+            if (st.session_state.get("venn_deg_sets") and st.session_state.get("venn_v_sel")
+                    and len([k for k in st.session_state["venn_deg_sets"] if k in st.session_state["venn_v_sel"]]) >= 2):
                 from itertools import combinations as _combs
                 _deg_sets = {k: v for k, v in st.session_state["venn_deg_sets"].items()
                              if k in st.session_state["venn_v_sel"]}
@@ -5759,9 +5791,9 @@ Displays normalized expression of the top N significant DEGs across all samples 
                 # NCBI Links (Chip-style for all selected genes)
                 _sp_name = st.session_state.get("sp", {}).get("org", "mouse")
                 links_html = "".join([
-                    f'<a href="https://www.ncbi.nlm.nih.gov/gene/?term={g}+[{_sp_name}]" target="_blank" style="text-decoration: none;">'
+                    f'<a href="{html_text(ncbi_gene_url(g, _sp_name))}" target="_blank" rel="noopener noreferrer" style="text-decoration: none;">'
                     f'<span style="background-color: rgba(79, 110, 247, 0.1); color: #4F6EF7; padding: 2px 10px; border-radius: 15px; margin-right: 6px; font-size: 12px; border: 1px solid rgba(79, 110, 247, 0.2); display: inline-block; margin-bottom: 8px; font-weight: 500;">'
-                    f'{g} ↗️</span></a>'
+                    f'{html_text(g)} ↗️</span></a>'
                     for g in gp_genes
                 ])
                 st.markdown(f'<div style="margin-top: 10px; margin-bottom: 5px;">{links_html}</div>', unsafe_allow_html=True)
@@ -6722,6 +6754,11 @@ with tab_meta:
             # len(pvals)==1の場合はNaNを返す（単一スタディは統合しない）
 
         _n_studies = len(set(_batch_provenance[name] for name in _contrast_names))
+        _flipped = opposite_orientation_contrasts(_contrast_names)
+        if _flipped:
+            st.warning(ui("Some contrasts compare the same two groups in opposite directions ({names}). Their log2 fold changes have opposite signs, so genes can be dropped as direction-inconsistent. Re-assign the group order of one study so that all contrasts use the same reference.", lang,
+                          "同じ2群が逆向きで比較されているコントラストがあります（{names}）。log2FCの符号が逆になり、方向不一致として除外される遺伝子が出ます。全コントラストで基準群が揃うように、いずれかのStudyの群の順序を入れ替えてください。",
+                          names=", ".join(_flipped)))
         _min_studies = max(2, min(_n_studies, 2))
         
         # 最低_min_studies以上のスタディで検出された遺伝子のみ統合
@@ -6974,14 +7011,14 @@ with tab_info:
     if st.session_state.get("p7_previous_analysis_log"):
         with st.expander("Previous analysis history (separate from current results)"):
             for entry in st.session_state["p7_previous_analysis_log"]:
-                st.write(f"{entry['time']} — {entry['action']}")
-                st.write(entry["details"])
+                st.write(f"{entry['time']} — {md_text(entry['action'])}")
+                st.write(md_text(entry["details"]))
     if not st.session_state["analysis_log"]:
         st.write(ui('No analysis history yet. Please run an analysis.', lang, '履歴がありません。解析を実行してください。')) # BUG FIX: バグ⑧
     else:
         for entry in st.session_state["analysis_log"]:
-            with st.expander(f"[{entry['time']}] {entry['action']}", expanded=True):
-                st.markdown(entry["details"].replace("\n", "  \n"))
+            with st.expander(f"[{entry['time']}] {md_text(entry['action'])}", expanded=True):
+                st.markdown(md_text(entry["details"]))
         
         _notebook_md = build_analysis_notebook()  # the Info tab needs only the log, not the whole ZIP
         if _notebook_md is not None:
