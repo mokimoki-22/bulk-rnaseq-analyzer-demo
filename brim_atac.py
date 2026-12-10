@@ -130,6 +130,9 @@ def _read_frame(file_obj: BinaryIO | TextIO | bytes | str, sep: str, *, dtype=No
     return pd.read_csv(file_obj, sep=sep, dtype=dtype, compression=compression)
 
 
+MIN_PEAKS_FOR_MEDIAN_OF_RATIOS = 20
+
+
 def _validated_counts(values: pd.DataFrame) -> pd.DataFrame:
     """Validate original count values before converting to signed int64."""
     maximum = np.iinfo(np.int64).max
@@ -339,7 +342,8 @@ def read_peak_count_matrix(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
             {"source": "1-based closed", "target": "0-based half-open"},
         ))
     if values.empty or values.columns.duplicated().any():
-        raise PeakCountMatrixError("At least one uniquely named sample column is required.")
+        raise PeakCountMatrixError("At least one uniquely named sample column is required"
+                                   + (" (the table has a header but no peak rows)." if values.shape[1] and values.empty else "."))
     numeric = _validated_counts(values)
     if not (numeric > 0).any(axis=0).all():
         raise PeakCountMatrixError("Every sample must have a positive library size.")
@@ -523,8 +527,17 @@ def run_dar(counts_df: pd.DataFrame, metadata: pd.DataFrame, ref_condition: str,
         warnings = ["At least one group has n=3; statistical power is limited for ATAC-seq."]
     else:
         warnings = []
+    sample_size_warning = bool(warnings)
+    if normalization == "deseq2_median_of_ratios" and len(filtered) < MIN_PEAKS_FOR_MEDIAN_OF_RATIOS:
+        # The median of ratios needs many peaks that do not change.  With a handful, one real change moves the
+        # size factors and a constant peak can come out as significantly "closing" (or the true change vanishes).
+        warnings = [*warnings, (
+            f"Only {len(filtered)} peaks were analysed; DESeq2 median-of-ratios size factors are unreliable below "
+            f"{MIN_PEAKS_FOR_MEDIAN_OF_RATIOS} peaks, so log2FC and padj may be wrong. Use total reads in peaks or supply size factors, "
+            f"or analyse more peaks. / 解析したピークが{len(filtered)}個しかなく、DESeq2のmedian-of-ratiosによる"
+            f"サイズ因子は{MIN_PEAKS_FOR_MEDIAN_OF_RATIOS}個未満では信頼できません。log2FCとpadjが誤る可能性があります。")]
     result.attrs["warnings"] = warnings
-    result.attrs["sample_size_warning"] = bool(warnings)
+    result.attrs["sample_size_warning"] = sample_size_warning
     result.attrs["minimum_group_size"] = int(minimum_n)
     result.attrs["normalization"] = normalization
     result.attrs["size_factors"] = {str(sample): float(fitted_factors.loc[sample])
@@ -645,7 +658,8 @@ def validate_dar_table(df: pd.DataFrame, coordinate_system: str,
     else:
         finite_lfc = np.isfinite(result["log2FoldChange"].fillna(np.inf))
         if not finite_lfc.all():
-            errors.append("log2FoldChange must be finite.")
+            errors.append("log2FoldChange must be finite. Rows with a missing log2FoldChange (for example zero-count "
+                          "peaks from DESeq2) need explicit padj_is_na / lfc_is_na flag columns.")
     if result["padj"].dropna().lt(0).any() or result["padj"].dropna().gt(1).any():
         errors.append("padj must be between 0 and 1 or NA.")
     if "pvalue" in result and (result["pvalue"].dropna().lt(0).any() or result["pvalue"].dropna().gt(1).any()):
@@ -714,7 +728,8 @@ def standardize_chromosomes(df: pd.DataFrame, build: str) -> tuple[pd.DataFrame,
         result["original_peak_id"] = result["peak_id"]
         # Only coordinate-style identifiers (chr1:100-200) follow the chromosome rename; a user's own IDs
         # ("peak_1") are kept, so a mapping file keyed by them still matches.
-        coordinate_style = result["peak_id"].astype(str).str.match(PEAK_PATTERN)
+        # Only rows whose chromosome actually changed are rebuilt, so a row's ID never depends on other rows.
+        coordinate_style = result["peak_id"].astype(str).str.match(PEAK_PATTERN) & changed
         rebuilt = (result["chrom"] + ":" + result["start"].astype(str)
                    + "-" + result["end"].astype(str))
         result["peak_id"] = result["peak_id"].where(~coordinate_style, rebuilt)
@@ -837,7 +852,12 @@ def read_peak_gene_mapping(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
     peak_rows = peaks.set_index("peak_id", drop=False)
     unknown = sorted(set(raw[peak_column].astype(str)) - set(peak_rows.index.astype(str)))
     if unknown:
-        raise ATACError("User mapping contains peak IDs that are absent from the validated DAR table.")
+        shown = ", ".join(unknown[:5]) + (f" (and {len(unknown) - 5} more)" if len(unknown) > 5 else "")
+        raise ATACError(
+            "User mapping contains peak IDs that are absent from the validated DAR table: " + shown
+            + ". Chromosome names in the DAR table are standardized to 'chr1' style, so a coordinate-style ID such as "
+            "'1:100-200' will not match; use the DAR table's peak_id (see original_peak_id for the uploaded IDs)."
+        )
     evidence_column = normalized.get("evidence_type")
     score_column = normalized.get("score")
     source_column = normalized.get("source")

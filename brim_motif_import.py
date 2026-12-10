@@ -520,7 +520,12 @@ def read_motif_results(data: bytes, file_name: str, tool: str, column_map: Mappi
                    "pct_target": None, "pct_background": None}
         peak_set_index, enrichment_index, motif_id_index = (index_of.get("peak_set"), index_of.get("enrichment_score"),
                                                             index_of.get("motif_id"))
+    needed_fields = max(index for index in (*columns.values(), peak_set_index, enrichment_index, motif_id_index)
+                        if index is not None) + 1
     for line, fields in records:
+        if len(fields) < needed_fields:
+            # A truncated row would otherwise be read as missing p/q values and look like "no adjusted p-values".
+            problems.append(f"line {line}: the row has {len(fields)} field(s) but the header requires at least {needed_fields}")
         name = cell(fields, columns["motif_name"]).strip()
         if not name:
             problems.append(f"line {line}: the motif name is empty")

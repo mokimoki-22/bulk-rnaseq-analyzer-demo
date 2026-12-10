@@ -108,3 +108,20 @@ def test_heatmap_title_counts_genes_actually_drawn():
 def test_gsea_rejects_constant_ranking_before_calling_gseapy():
     start = SOURCE.index("if rank['score'].nunique() < 2:")
     assert SOURCE.index("gp.prerank(", start) > start
+
+
+def test_gene_ids_differing_only_in_unicode_normalisation_are_merged():
+    composed, decomposed = "café", "café"
+    df = pd.DataFrame({"a": [1, 2, 5], "b": [3, 4, 5]}, index=[composed, decomposed, "g"])
+    result = prep(df)
+    assert list(result.index) == [composed, "g"]
+    assert result.loc[composed].tolist() == [3, 7]
+
+
+def test_gene_plot_facet_label_keeps_equals_sign_in_gene_name():
+    assert "a.text.split('=', 1)[-1]" in SOURCE
+
+
+def test_correlation_filename_is_sanitised_and_constant_gene_shows_na():
+    assert 'correlation_{_gene_a}_{_gene_b}.{img_format}"' not in SOURCE
+    assert "_corr_file_stem" in SOURCE and '"n/a"' in SOURCE

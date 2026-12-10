@@ -80,7 +80,7 @@ def test_level1_integration_runs_and_shared_export_contains_results():
     assert quadrant["unit"] == "gene_summary" and quadrant["plotted_genes"] == 3
     assert set(quadrant["exclusions"]) == {
         "both_not_tested", "rna_not_tested", "atac_not_tested", "mixed_accessibility",
-        "rna_only_no_mapped_peak", "missing_atac_coordinates",
+        "rna_only_no_mapped_peak", "not_significant_no_mapped_peak", "missing_atac_coordinates",
     }
 
 

@@ -149,7 +149,11 @@ def check_integration_compatibility(rna_meta: Mapping[str, Any], atac_meta: Mapp
     rna_contrast = _contrast(rna_meta, "RNA", errors)
     atac_contrast = _contrast(atac_meta, "ATAC", errors)
     if rna_contrast and atac_contrast and rna_contrast != atac_contrast:
-        errors.append("RNA and ATAC contrast direction does not match.")
+        errors.append(
+            "RNA and ATAC contrast direction does not match "
+            f"(RNA: {rna_contrast[1]} vs {rna_contrast[0]}; ATAC: {atac_contrast[1]} vs {atac_contrast[0]}). "
+            "Labels are compared exactly, including capitalisation."
+        )
     rna_genes = set(map(str, rna_meta.get("gene_keys", ())))
     atac_genes = set(map(str, atac_meta.get("gene_keys", ())))
     if not rna_genes or not atac_genes:

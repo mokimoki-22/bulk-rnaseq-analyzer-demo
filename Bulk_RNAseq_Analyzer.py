@@ -521,6 +521,12 @@ def reset_contrast_results(clear_rna_contrast=True):
         "custom_gene_list",
     ):
         st.session_state[key] = [] if key == "custom_gene_list" else None
+    # Log lines of the results discarded above would otherwise describe tables that are no longer exported.
+    discarded_actions = ("KEGG Run", "GO Run", "TF Activity", "Deconvolution")
+    st.session_state["analysis_log"] = [
+        entry for entry in st.session_state.get("analysis_log") or []
+        if entry.get("action") not in discarded_actions
+    ]
     if clear_rna_contrast:
         st.session_state["rna_contrast"] = None
     reset_integration_results()
@@ -890,6 +896,12 @@ def prepare_count_matrix(raw_df):
     # Surrounding whitespace would make "g1" and " g1" different genes/samples.
     if raw_df.index.dtype == object:
         raw_df.index = [x.strip() if isinstance(x, str) else x for x in raw_df.index]
+        # "é" typed as one code point vs "e" + combining accent look identical but would stay two genes.
+        _is_text = pd.Series([isinstance(x, str) for x in raw_df.index], dtype=bool)
+        if _is_text.any():
+            _labels = pd.Series(list(raw_df.index), dtype=object)
+            _labels[_is_text] = _labels[_is_text].str.normalize("NFC")
+            raw_df.index = list(_labels)
     if raw_df.columns.dtype == object:
         raw_df.columns = [x.strip() if isinstance(x, str) else x for x in raw_df.columns]
     if raw_df.columns.duplicated().any():
@@ -2243,6 +2255,12 @@ def _render_atac_results(lang):
 def _render_atac_annotation_controls(lang):
     results = st.session_state.get("atac_results")
     if results is None:
+        # These widgets are not drawn without results, and Streamlit drops the state of undrawn widgets; re-assigning
+        # keeps the user's species/build/window across an ATAC reset instead of falling back to Human/hg38.
+        for _key in ("atac_species", "atac_genome_build", "atac_upstream", "atac_downstream",
+                     "atac_maximum_distance", "atac_user_mapping_separator", "atac_user_mapping_coordinate_system"):
+            if _key in st.session_state:
+                st.session_state[_key] = st.session_state[_key]
         return
     with st.expander(ui("Annotation settings", lang, "アノテーション設定"), expanded=False):
         species = st.radio(
@@ -2751,6 +2769,11 @@ def _integration_plot_exclusions(genes):
         "atac_not_tested": int((genes["integration_class"] == "atac_not_tested").sum()),
         "mixed_accessibility": int((genes["integration_class"] == "mixed_accessibility").sum()),
         "rna_only_no_mapped_peak": int((genes["integration_class"] == "rna_only_no_mapped_peak").sum()),
+        # RNA-non-significant genes with no tested peak are also left out of the quadrant (n_atac_tested_peaks > 0).
+        "not_significant_no_mapped_peak": int(
+            ((genes["integration_class"] == "not_significant") & genes["n_atac_tested_peaks"].le(0)).sum()
+        ),
+        # A count of PEAKS (not genes) that could not be placed on the genome; do not add it to the gene counts.
         "missing_atac_coordinates": 0 if unmapped_peaks is None else len(unmapped_peaks),
     }
 
@@ -3705,6 +3728,10 @@ with tab_upload, tab_guard():
                     st.error(ui("Invalid gene length file format.", lang))
             elif st.session_state.get("gene_lengths") is None:
                 st.warning(ui("⚠️ TPM requires gene length data. Please upload a gene length file above.", lang))
+        elif st.session_state.get("gene_lengths") is not None:
+            # The uploader is not on screen (and Streamlit has dropped its file), so lengths from an earlier dataset
+            # must not be reused silently when TPM is selected again for new data.
+            st.session_state["gene_lengths"] = None
 
         ul, ur = st.columns([1, 1], gap="large")
         with ul:
@@ -6144,7 +6171,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
 
                 fig_gp.update_layout(font=dict(family=sel_font, size=fig_font_sz), 
                                      width=fig_width, height=dynamic_height, showlegend=True)
-                fig_gp.for_each_annotation(lambda a: a.update(text=f"<b>{a.text.split('=')[-1]}</b>")) # 遺伝子名を太字に
+                fig_gp.for_each_annotation(lambda a: a.update(text=f"<b>{a.text.split('=', 1)[-1]}</b>")) # 遺伝子名を太字に
                 
                 st.plotly_chart(fig_gp, width="stretch", config=plotly_config)
                 img_gp = get_img_bytes(fig_gp, img_format, img_dpi)
@@ -7018,25 +7045,28 @@ Visualize the correlation between two genes as a scatter plot. Displays Pearson 
                     else:
                         _r, _p = stats.spearmanr(_expr_a, _expr_b)
 
+                    _corr_defined = bool(np.isfinite(_r) and np.isfinite(_p))
+                    _corr_title_stat = f"{_corr_method} r = {_r:.3f}, p = {_p:.2e}" if _corr_defined else f"{_corr_method} r = n/a"
                     _fig_corr = px.scatter(
                         _corr_df, x=_gene_a, y=_gene_b,
                         color=_color_col,
                         hover_data=["Sample"],
                         template=plotly_template,
-                        title=f"{_gene_a} vs {_gene_b}  |  {_corr_method} r = {_r:.3f}, p = {_p:.2e}"
+                        title=f"{_gene_a} vs {_gene_b}  |  {_corr_title_stat}"
                     )
                     _fig_corr.update_layout(font=dict(family=sel_font, size=fig_font_sz), width=fig_width, height=fig_height)
                     st.plotly_chart(_fig_corr, width="stretch", config=plotly_config)
 
                     _rc1, _rc2, _rc3 = st.columns(3)
-                    _rc1.metric(f"{_corr_method} r", f"{_r:.4f}")
-                    _rc2.metric(ui("p-value", lang), f"{_p:.2e}")
-                    _rc3.metric(ui("Significant", lang), "Yes ✅" if _p < 0.05 else "No ❌")
+                    _rc1.metric(f"{_corr_method} r", f"{_r:.4f}" if _corr_defined else "n/a")
+                    _rc2.metric(ui("p-value", lang), f"{_p:.2e}" if _corr_defined else "n/a")
+                    _rc3.metric(ui("Significant", lang), ("Yes ✅" if _p < 0.05 else "No ❌") if _corr_defined else "n/a")
 
                     _img_corr = get_img_bytes(_fig_corr, img_format, img_dpi)
+                    _corr_file_stem = re.sub(r"[^\w.\-]+", "_", f"correlation_{_gene_a}_{_gene_b}")[:120]
                     if _img_corr:
                         st.download_button(ui("📥 Download ({format})", lang, format=img_format.upper()),
-                                           _img_corr, f"correlation_{_gene_a}_{_gene_b}.{img_format}", key="dl_corr_btn")
+                                           _img_corr, f"{_corr_file_stem}.{img_format}", key="dl_corr_btn")
                 else:
                     st.info(ui('Please select two different genes for Gene A and Gene B.', lang, 'Gene A と Gene B に異なる遺伝子を選択してください。/ Please select two different genes.'))
 
