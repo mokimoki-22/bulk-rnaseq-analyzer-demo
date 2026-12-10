@@ -11,6 +11,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
+import pandas as pd
+
 
 APP_DIR = Path(__file__).resolve().parent
 LOCAL_GENE_SETS = {
@@ -52,7 +54,8 @@ def run_overrepresentation(
         background=background_genes,
         outdir=None,
     ).results
-    if result is None or result.empty:
+    # gseapy returns an empty list (not a DataFrame) when no gene overlaps any set.
+    if not isinstance(result, pd.DataFrame) or result.empty:
         raise ValueError("No pathway overlaps were found for the selected genes.")
 
     # GSEApy does not guarantee that its result frame is ordered by

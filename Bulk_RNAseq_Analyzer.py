@@ -752,6 +752,23 @@ def _cached_online_mapping(id_list, species_id, _event):
 
 
 
+def draw_upset_figure(memberships, figsize=(12, 6)):
+    """UpSet figure for a list of per-gene group memberships, or None when fewer than two groups have members.
+
+    ``subset_size="count"`` is required: genes sharing a membership (the normal case) otherwise raise
+    "subset_size='auto' cannot be used for a Series with non-unique groups".  A single group has no
+    intersections to draw and makes upsetplot fail inside ``from_memberships``.  ImportError propagates.
+    """
+    from upsetplot import from_memberships, UpSet
+    import matplotlib.pyplot as plt
+
+    if len({name for membership in memberships for name in membership}) < 2:
+        return None
+    fig = plt.figure(figsize=figsize)
+    UpSet(from_memberships(memberships), subset_size="count", show_counts=True).plot(fig=fig)
+    return fig
+
+
 def normalize_counts(counts_df, method="log1p", gene_lengths=None):
     """Apply selected normalization to count matrix."""
     if counts_df is None or counts_df.empty:
@@ -890,7 +907,9 @@ def prepare_count_matrix(raw_df):
     if not np.allclose(values, np.rint(values), rtol=0, atol=1e-9):
         raise ValueError("Decimal values were detected. Raw integer counts are required.")
 
-    if (values > np.iinfo(np.int64).max / 4).any():
+    # 2**53 is the largest integer a float64 (what DESeq2 works in) holds exactly; real read counts are many orders
+    # of magnitude below it.  Checking the column totals too stops int64 sums from wrapping around silently.
+    if (values > 2.0 ** 53).any() or (values.sum(axis=0) > 2.0 ** 53).any():
         raise ValueError("Count values are too large to be raw read counts.")
     # Round before casting: a value such as 2.9999999999 passes the near-integer check and must become 3, not 2.
     counts_df = numeric.apply(lambda column: np.rint(column) if column.dtype.kind == "f" else column).astype(np.int64)
@@ -4789,8 +4808,6 @@ with tab_deg, tab_guard():
                     _upset_lbl = ui('Plot', lang, 'プロット')
                     if st.button(_upset_lbl, key="upset_run_btn"):
                         try:
-                            from upsetplot import from_memberships, UpSet
-                            
                             _upset_sets = {}
                             for _cn, _rd in st.session_state["batch_deg_results"].items():
                                 _rd_clean = _rd.dropna(subset=["padj", "log2FoldChange"])
@@ -4812,11 +4829,12 @@ with tab_deg, tab_guard():
                             _memberships = [m for m in _memberships if m]  # remove empty
                             
                             if _memberships:
-                                _upset_data = from_memberships(_memberships)
-                                _fig_upset, _ax_upset = plt.subplots(figsize=(12, 6))
-                                UpSet(_upset_data, show_counts=True).plot(fig=_fig_upset)
-                                st.pyplot(_fig_upset)
-                                plt.close(_fig_upset)
+                                _fig_upset = draw_upset_figure(_memberships)
+                                if _fig_upset is None:
+                                    st.info(ui('UpSet needs at least two groups that contain DEGs.', lang, 'UpSetプロットには、DEGを含むグループが2つ以上必要です。'))
+                                else:
+                                    st.pyplot(_fig_upset)
+                                    plt.close(_fig_upset)
                             else:
                                 st.warning(ui('No DEGs found with current thresholds.', lang, '共通DEGが見つかりませんでした。'))
                         except ImportError:
@@ -5031,16 +5049,15 @@ with tab_deg, tab_guard():
                     st.plotly_chart(_fig_vp, width="stretch")
                 else:
                     try:
-                        from upsetplot import from_memberships, UpSet
                         _memb = [[g for g in _deg_sets if gene in _deg_sets[g]] for gene in _all_union]
                         
                         if not _deg_sets or all(len(v) == 0 for v in _deg_sets.values()):
                             st.warning(ui('No DEGs found with current thresholds.', lang, '現在の閾値ではDEGが見つかりませんでした。')) # A-3
                         else:
-                            _udata = from_memberships(_memb)
-                            if len(_udata) > 0:
-                                _fig_us, _ = plt.subplots(figsize=(12, 6))
-                                UpSet(_udata, show_counts=True).plot(fig=_fig_us)
+                            _fig_us = draw_upset_figure([m for m in _memb if m])
+                            if _fig_us is None:
+                                st.info(ui('UpSet needs at least two groups that contain DEGs.', lang, 'UpSetプロットには、DEGを含むグループが2つ以上必要です。'))
+                            else:
                                 st.pyplot(_fig_us)
                                 plt.close(_fig_us)
                     except ImportError:
@@ -5902,30 +5919,33 @@ The Volcano Plot displays log2FoldChange (x-axis) and statistical significance �
 - Use the gene search box to highlight a specific gene with a star marker
 - Hover over any point to view gene name and statistics
 """, lang))
-            hl = st.session_state.get("search_q", "")
-            fig_v = plot_volcano_plotly(st.session_state["deg_results"], padj_t, lfc_t, up_color, down_color, template=plotly_template, font=sel_font, highlight_gene=hl, font_size=fig_font_sz)
-            fig_v.update_layout(width=fig_width, height=fig_height, font=dict(family=sel_font, size=fig_font_sz))
-            try:
-                event = st.plotly_chart(fig_v, width="stretch", config=plotly_config, on_select="rerun")
-                sel_pts = []
-                if isinstance(event, dict):
-                    sel_pts = event.get("selection", {}).get("points", [])
-                elif hasattr(event, "selection"):
-                    sel_pts = getattr(event.selection, "points", [])
+            if _drop_untested_rows(st.session_state["deg_results"], ("padj_is_na", "lfc_is_na")).empty:
+                st.info(ui('No genes could be tested (every gene has a missing padj or log2FC), so there is nothing to plot.', lang, '検定できた遺伝子がない（全遺伝子でpadjまたはlog2FCが欠損）ため、描画する点がありません。'))
+            else:
+                hl = st.session_state.get("search_q", "")
+                fig_v = plot_volcano_plotly(st.session_state["deg_results"], padj_t, lfc_t, up_color, down_color, template=plotly_template, font=sel_font, highlight_gene=hl, font_size=fig_font_sz)
+                fig_v.update_layout(width=fig_width, height=fig_height, font=dict(family=sel_font, size=fig_font_sz))
+                try:
+                    event = st.plotly_chart(fig_v, width="stretch", config=plotly_config, on_select="rerun")
+                    sel_pts = []
+                    if isinstance(event, dict):
+                        sel_pts = event.get("selection", {}).get("points", [])
+                    elif hasattr(event, "selection"):
+                        sel_pts = getattr(event.selection, "points", [])
                 
-                sel_genes = []
-                for pt in sel_pts:
-                    if isinstance(pt, dict) and "hovertext" in pt: sel_genes.append(pt["hovertext"])
-                    elif hasattr(pt, "hovertext"): sel_genes.append(pt.hovertext)
+                    sel_genes = []
+                    for pt in sel_pts:
+                        if isinstance(pt, dict) and "hovertext" in pt: sel_genes.append(pt["hovertext"])
+                        elif hasattr(pt, "hovertext"): sel_genes.append(pt.hovertext)
                 
-                if sel_genes:
-                    st.success(ui("🎯 Lasso selection ({count} genes): {genes}...", lang,
-                                  count=len(sel_genes), genes=", ".join(sel_genes[:10])))
-                    st.session_state["custom_gene_list"] = sel_genes
-            except TypeError:
-                st.plotly_chart(fig_v, width="stretch", config=plotly_config)
-            img_v = get_img_bytes(fig_v, img_format, img_dpi)
-            if img_v: st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
+                    if sel_genes:
+                        st.success(ui("🎯 Lasso selection ({count} genes): {genes}...", lang,
+                                      count=len(sel_genes), genes=", ".join(md_text(str(g)) for g in sel_genes[:10])))
+                        st.session_state["custom_gene_list"] = sel_genes
+                except TypeError:
+                    st.plotly_chart(fig_v, width="stretch", config=plotly_config)
+                img_v = get_img_bytes(fig_v, img_format, img_dpi)
+                if img_v: st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
         
         with m_tab:
             sel_font, img_format, img_dpi, up_color, down_color, fig_width, fig_height, fig_font_sz = render_plot_settings("m")
@@ -6022,14 +6042,14 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     color_continuous_scale=st.session_state.get("hm_cmap", "RdBu_r"),
                     color_continuous_midpoint=0,
                     template=plotly_template,
-                    title=f"Top {top_n_h} genes by padj — Z-scored {_hm_norm_label} counts",
+                    title=f"Top {len(top_genes)} genes by padj — Z-scored {_hm_norm_label} counts",
                     labels={"x": "Sample", "y": "Gene", "color": "Z-score"},
                 )
                 fig_h.update_layout(
                     font=dict(family=sel_font, size=fig_font_sz),
-                    width=fig_width, height=max(fig_height, top_n_h * 14)
+                    width=fig_width, height=max(fig_height, len(top_genes) * 14)
                 )
-                fig_h.update_yaxes(tickfont_size=max(6, 130 // top_n_h))
+                fig_h.update_yaxes(tickfont_size=max(6, 130 // max(1, len(top_genes))))
                 st.plotly_chart(fig_h, width="stretch", config=plotly_config)
                 img_h = get_img_bytes(fig_h, img_format, img_dpi)
                 if img_h:
@@ -6419,6 +6439,10 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
                     )
                     rank = res_deg_rank[['score']].sort_values('score', ascending=False).reset_index()
                     rank.columns = ['gene_name', 'score']
+                    if rank['score'].nunique() < 2:
+                        # gseapy's Rust core panics (a BaseException that `except Exception` misses) on a constant ranking.
+                        raise ValueError(ui("All genes have the same rank score (no usable p-values or log2FC), so GSEA cannot rank them.", lang,
+                                            "全遺伝子のランクスコアが同じ（利用できるp値やlog2FCがない）ため、GSEAで順位付けできません。"))
                     
                     with st.status(ui("🎩 Running GSEA...", lang), expanded=True):
                         # prerank実行（詳細プロットのために結果オブジェクトを丸ごと保存）
@@ -7228,7 +7252,6 @@ with tab_meta, tab_guard():
                     else:
                         # UpSet
                         try:
-                            from upsetplot import from_memberships, UpSet
                             _all_g = sorted(set.union(*_deg_sets.values()))
                             _membs = [
                                 [_cn for _cn in _contrast_names if _g in _deg_sets[_cn]]
@@ -7236,12 +7259,13 @@ with tab_meta, tab_guard():
                             ]
                             _membs = [m for m in _membs if m]
                             if _membs:
-                                _ud = from_memberships(_membs)
-                                _fig_up, _ = plt.subplots(figsize=(14, 6))
-                                UpSet(_ud, show_counts=True).plot(fig=_fig_up)
-                                plt.suptitle(f"UpSet — {_dir_label}", y=1.02)
-                                st.pyplot(_fig_up)
-                                plt.close(_fig_up)
+                                _fig_up = draw_upset_figure(_membs, figsize=(14, 6))
+                                if _fig_up is None:
+                                    st.info(ui('UpSet needs at least two groups that contain DEGs.', lang, 'UpSetプロットには、DEGを含むグループが2つ以上必要です。'))
+                                else:
+                                    _fig_up.suptitle(f"UpSet — {_dir_label}", y=1.02)
+                                    st.pyplot(_fig_up)
+                                    plt.close(_fig_up)
                         except ImportError:
                             st.error("pip install upsetplot が必要です / Please run: pip install upsetplot")
 
