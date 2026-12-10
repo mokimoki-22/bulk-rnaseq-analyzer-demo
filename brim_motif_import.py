@@ -74,7 +74,7 @@ class PeakSets:
 
 
 def _format_number(value: float) -> str:
-    return format(float(value), "g")
+    return format(float(value), ".10g")
 
 
 def _validated_thresholds(thresholds: Mapping[str, Any]) -> dict[str, float]:

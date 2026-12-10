@@ -878,6 +878,9 @@ def read_peak_gene_mapping(file_obj: BinaryIO | TextIO | bytes | str, sep: str,
             "user_mapping_source": None if source_column is None else values[source_column],
         })
     result = pd.DataFrame(rows, columns=EDGE_COLUMNS)
+    # A repeated mapping row is one edge, not two (counts, provenance and later joins would double it).
+    result = result.drop_duplicates(
+        ["peak_id", "gene_id", "mapping_evidence_type", "user_mapping_score", "user_mapping_source"], ignore_index=True)
     result.attrs["coordinate_system"] = coordinate_system
     result.attrs["transforms"] = transforms
     return result

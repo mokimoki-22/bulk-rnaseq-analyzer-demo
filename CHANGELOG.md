@@ -58,6 +58,7 @@
 - 検証: 合成データの真値に対する感度・偽陽性率の測定（`docs/validation_report.md`、`tests/test_validation_synthetic.py`）を追加。
 - 修正: RNA countの列合計が int64 で桁あふれして誤った正規化のまま受理される問題（値・列合計が2**53超は拒否）。UpSet が同一所属の遺伝子で例外になる問題、ORA重なり0件・GSEA全スコア同一・火山プロット空のときの誤エラー／空表示。
 - 修正: ATACの注釈設定（種・ビルド・窓幅）がATAC結果のリセットで既定値に戻る問題、結果を捨てた後も解析ログに残るKEGG/GO/TF/Deconvolutionの行、前データの遺伝子長の再利用、統合quadrantの除外集計の漏れ、peakが少ないときのDARの警告、HOMERの列不足の行の拒否、各種メッセージの具体化。
+- 修正: ユーザーのpeak–gene mappingの重複行を1 edgeに、motif BEDのファイル名の桁数、ノートブックの見出し・リンクになる文字列の無効化、統合ノートブックのJSONをコードブロック化。
 
 - 同梱RNAサンプルのQC PCAで重複遺伝子名を許容し、サンプル読込では既存のcount合算規則を適用して
   DEGの重複ラベルエラーを解消。合算件数は画面とprovenanceへ記録する。

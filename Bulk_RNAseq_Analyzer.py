@@ -1732,9 +1732,9 @@ def collect_all_results():
             integration_summary or {}, indent=2, ensure_ascii=False, allow_nan=False
         )
         files["Integration/analysis_notebook.md"] = (
-            "# Level 1 Integration Notebook\n\n"
+            "# Level 1 Integration Notebook\n\n```json\n"
             + json.dumps(exported_provenance, indent=2, ensure_ascii=False, allow_nan=False)
-            + "\n"
+            + "\n```\n"
         )
         enrichment = st.session_state.get("integration_enrichment") or {}
         ora_history = list((integration_provenance or {}).get("ora_history", []))
