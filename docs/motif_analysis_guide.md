@@ -53,7 +53,7 @@ findMotifsGenome.pl closed_peaks_padj0.05_lfc1.bed hg38 homer_closing/ -size 200
 ## 表の読み方
 
 - レベル2の表の`motif_opening_*`・`motif_closing_*`列に、取り込んだ結果が並びます。支持軸数にはmotifを数えません。
-- 状態: `reported_padj_le_alpha` / `reported_padj_gt_alpha`（ツールが報告したpadjと、表示用の閾値の比較。何も数えず、
+- 状態: `reported_padj_le_alpha` / `reported_padj_gt_alpha`（ツールが報告したpadjと、表示用の閾値の比較。この表示用ラベルだけは設計上 padj <= 閾値 で判定し、閾値ちょうどでも `reported_padj_le_alpha` になります。何も数えず、
   フィルタにも使いません）、`no_padj_reported`、`not_in_result`（その結果にそのTFがない。「濃縮されなかった」ではありません）、
   `not_imported`（BEDは準備済みで、そのpeak集合の取り込みがない）、`not_run`（準備も取り込みもない）。
 - 1つのTFに複数のmotifがある場合は、報告padjが最小のmotifを表示します。全行は`motif_symbol_map.csv`に残ります。

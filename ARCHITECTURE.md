@@ -85,7 +85,7 @@ brim-app/
 │  ├─ test_atac.py
 │  └─ test_provenance.py
 └─ docs/
-   ├─ multiomics_input_format.md
+   ├─ validation_report.md
    └─ motif_analysis_guide.md
 ```
 

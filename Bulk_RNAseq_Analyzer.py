@@ -1799,7 +1799,7 @@ with st.sidebar:
         elif st.session_state.get("deg_results") is None:
             _next = "➡️ " + (ui('Run Analyze in the DEG tab', lang, 'DEGタブでAnalyzeを実行'))
         else:
-            _next = "➡️ " + (ui('Go to Visualization or Network tab', lang, 'Visualizationまたはネットワークタブへ'))
+            _next = "➡️ " + (ui('Go to Visualization or Network tab', lang, '可視化またはネットワークタブへ'))
     else:
         _status_items = [
             (s1, ui('Upload ({value_0} Studies)', lang, 'データアップロード（{value_0} Study）', value_0=_n_studies_sb)),
@@ -2454,7 +2454,7 @@ def _render_atac_dar_run_controls(counts, metadata, reference, test, lang):
                   "accessibilityが全体的に変化する場合、median-of-ratiosは偏ることがあります。明示的に選択してください。"))
     prefilter = st.checkbox(ui("Enable pre-filter", lang, "事前フィルタを有効化"), value=False,
                              key="atac_prefilter_enabled", on_change=reset_atac_results)
-    threshold = int(st.number_input(ui("Exclude peaks with total count below", lang, "全サンプル合計countがこれ未満のpeakを除外"),
+    threshold = int(st.number_input(ui("Exclude peaks whose total count in the two compared groups is below", lang, "比較する2群のサンプルの合計countがこれ未満のpeakを除外"),
                                     min_value=0, value=10, key="atac_prefilter_total_count",
                                     disabled=not prefilter, on_change=reset_atac_results))
     threshold_columns = st.columns(2)
@@ -2580,8 +2580,8 @@ def _render_atac_dar_table_controls(uploaded_file, separator, lang):
 def render_atac_ui(lang):
     """Render the Phase 2 ATAC-only UI using the Streamlit-free core module."""
     st.header(ui("ATAC-seq analysis", lang, "ATAC-seq解析"))
-    st.caption(ui("Analyze ATAC-seq independently. RNA–ATAC integration is introduced in a later phase.", lang,
-                  "ATAC-seqを単独解析します。RNA–ATAC統合は後続Phaseで追加されます。"))
+    st.caption(ui("Analyze ATAC-seq on its own here. After peaks are annotated and RNA DEG results exist, the Integration sub-tab appears.", lang,
+                  "ATAC-seqをここで単独解析できます。peakをアノテーションし、RNAのDEG結果がそろうと「統合解析」サブタブが表示されます。"))
     mode = st.radio(
         ui("ATAC input mode", lang, "ATAC入力モード"), ["count_matrix", "dar_table"], horizontal=True,
         format_func=lambda value: ui("Peak count matrix", lang, "peak count matrix")
@@ -2901,20 +2901,20 @@ def _render_tf_level2_ui(genes, edges, lang):
     activity, meta, _conditions = _tf_activity_inputs()
     if activity is None and st.session_state.get("tf_collectri") is not None:
         st.caption(ui("The stored TF Activity result has no recorded run parameters, so it is not used: the activity "
-                      "column will show \"not run\". Run TF Activity again in the TF tab, then run Level 2 again.", lang,
+                      "column will show \"not run\". Run TF Activity again in Network → TF Activity, then run Level 2 again.", lang,
                       "保存されているTF Activity結果には実行時のパラメータの記録がないため使用しません。activity列は"
-                      "「未実行」になります。TFタブでTF Activityを再実行してから、レベル2を再実行してください。"))
+                      "「未実行」になります。ネットワーク→TF活性でTF Activityを再実行してから、レベル2を再実行してください。"))
     elif activity is None:
-        st.caption(ui("TF Activity has not been run: the activity column will show \"not run\". Run TF Activity in the "
-                      "TF tab, then run Level 2 again.", lang,
-                      "TF Activityが未実行のため、activity列は「未実行」になります。TFタブでTF Activityを実行してから、"
+        st.caption(ui("TF Activity has not been run: the activity column will show \"not run\". Run TF Activity in "
+                      "Network → TF Activity, then run Level 2 again.", lang,
+                      "TF Activityが未実行のため、activity列は「未実行」になります。ネットワーク→TF活性でTF Activityを実行してから、"
                       "レベル2を再実行してください。"))
     if st.button(ui("Run Level 2 TF candidates", lang, "レベル2 TF候補を実行"), key="tf_level2_run",
                  disabled=bool(blockers)):
         organism = "human" if settings["species"] == "Human" else "mouse"
         if activity is not None and meta.get("organism") != organism:
-            st.error(ui("TF Activity was estimated for a different species. Run TF Activity again in the TF tab.", lang,
-                        "TF Activityは別の生物種で推定されています。TFタブで再実行してください。"))
+            st.error(ui("TF Activity was estimated for a different species. Run TF Activity again in Network → TF Activity.", lang,
+                        "TF Activityは別の生物種で推定されています。ネットワーク→TF活性で再実行してください。"))
         else:
             try:
                 network = load_collectri_network(organism)
@@ -4087,7 +4087,7 @@ These variables enable **Interaction Analysis** in the DEG tab — e.g., detecti
                     _cpm_qc = qc_df.div(_lib_size_qc, axis=1) * 1e6
                     log_qc = np.log1p(_cpm_qc)
                     st.caption(
-                        ui('ℹ️ Correlation heatmap and PCA in this QC tab are always computed using **log1p(CPM)**, regardless of the normalization setting in the sidebar. The sidebar normalization (e.g. VST) applies to DEG analysis and the Visualization tab.', lang, 'ℹ️ このQCタブの相関ヒートマップとPCAは、常に **log1p(CPM)** で計算されます。サイドバーの正規化設定（VST等）はDEG解析と可視化タブに適用されます。')
+                        ui('ℹ️ Correlation heatmap and PCA in this QC tab are always computed using **log1p(CPM)**, regardless of the normalization method selected in the Upload tab. That choice only affects display and downstream plots (Visualization, TF activity); DEG analysis always uses raw counts (DESeq2 median-of-ratios).', lang, 'ℹ️ このQCタブの相関ヒートマップとPCAは、アップロードタブで選んだ正規化方法に関わらず、常に **log1p(CPM)** で計算されます。その選択は可視化やTF活性などの表示用解析にだけ使われ、DEG解析は常に生カウント（DESeq2のmedian-of-ratios）で行います。')
                     )
                     corr_mat = log_qc.corr()
                     fig_corr = px.imshow(
@@ -4657,7 +4657,7 @@ with tab_deg, tab_guard():
             st.markdown("実行するペアをチェックして「一括実行」ボタンを押してください。")
         else:
             st.subheader(ui("⚡ Batch DEG Analysis", lang))
-            st.markdown(ui("Select the contrasts to run and click 'Run All'.", lang))
+            st.markdown(ui("Select the contrasts to run and click 'Run All Selected'.", lang))
 
         _conds_batch = st.session_state.get("conditions", [])
         _all_pairs = [
@@ -5186,7 +5186,7 @@ with tab_deg, tab_guard():
 
 **必要条件:**
 - メタデータに交互作用変数が必要（連続数値またはカテゴリ変数に対応）
-- 各群に4サンプル以上を推奨
+- 連続変数: 各群4サンプル以上が必須（6以上を推奨）。カテゴリ変数: 条件×水準の各セルに2サンプル以上が必須（3以上を推奨）。このパネルのpadj・LFC閾値はサイドバーとは独立です
 - 出力は交互作用項（`var1:condition`）の結果のみ表示
 """)
         else:
@@ -5197,7 +5197,7 @@ Identifies genes whose response to treatment is modulated by another variable (e
 
 **Requirements:**
 - Metadata must contain an interaction variable (continuous numeric or categorical)
-- At least 4 samples per group recommended
+- Continuous variable: at least 4 samples per group (6+ recommended); categorical variable: at least 2 per condition×level cell (3+ recommended). This panel has its own padj and LFC thresholds, independent of the sidebar.
 - Output shows only the interaction term results
 """, lang))
 
@@ -6036,7 +6036,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     st.download_button(ui("📥 Download heatmap ({format})", lang, format=img_format.upper()),
                                        img_h, f"heatmap.{img_format}", key="dl_h_btn")
             else:
-                st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'LFC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「LFC threshold」を小さく（例: 0.5）、「padj threshold」を大きく（例: 0.1）してから再実行してみてください。')))
+                st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'log2FC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「log2FC 閾値」を小さく（例: 0.5）、「padj閾値」を大きく（例: 0.1）してから再実行してみてください。')))
 
         # — NEW: Gene Plot tab
         with gp_tab:
@@ -6239,7 +6239,7 @@ with tab_network, tab_guard():
                 format_func=_gene_set_filter_labels.get, key="k_dir"
             )
             if _n_sig_degs == 0:
-                st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'LFC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「LFC threshold」を小さく（例: 0.5）、「padj threshold」を大きく（例: 0.1）してから再実行してみてください。')))
+                st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'log2FC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「log2FC 閾値」を小さく（例: 0.5）、「padj閾値」を大きく（例: 0.1）してから再実行してみてください。')))
             _kegg_disabled = (_deg_res_ctrl is None or _n_sig_degs == 0)
             if st.button(ui("Fetch Pathways", lang), type="primary", disabled=_kegg_disabled):
                 st.session_state["enr_kegg"] = None            # a failed or empty fetch must not leave the previous table on screen
@@ -6327,7 +6327,7 @@ with tab_network, tab_guard():
                 format_func=_gene_set_filter_labels.get, key="g_dir"
             )
             if _n_sig_degs == 0:
-                st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'LFC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「LFC threshold」を小さく（例: 0.5）、「padj threshold」を大きく（例: 0.1）してから再実行してみてください。')))
+                st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'log2FC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「log2FC 閾値」を小さく（例: 0.5）、「padj閾値」を大きく（例: 0.1）してから再実行してみてください。')))
             _go_disabled = (_deg_res_ctrl is None or _n_sig_degs == 0)
             if st.button(ui("Fetch GO Terms", lang), type="primary", disabled=_go_disabled):
                 st.session_state["enr_go"] = None            # a failed or empty fetch must not leave the previous table on screen
@@ -6491,7 +6491,7 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
 """, lang))
             _string_disabled = (_deg_res_ctrl is None or _n_sig_degs == 0)
             if _string_disabled:
-                st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'LFC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「LFC threshold」を小さく（例: 0.5）、「padj threshold」を大きく（例: 0.1）してから再実行してみてください。')))
+                st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'log2FC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「log2FC 閾値」を小さく（例: 0.5）、「padj閾値」を大きく（例: 0.1）してから再実行してみてください。')))
             st.info(ui("Fetching a network sends the gene list to string-db.org.", lang,
                        "ネットワーク取得時に遺伝子リストを string-db.org へ送信します。"))
             if st.button(t("string_run_btn", lang), disabled=_string_disabled):

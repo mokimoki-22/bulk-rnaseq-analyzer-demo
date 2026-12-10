@@ -15,7 +15,7 @@ JA_UI_FALLBACK = {
     '→ Start with Multiple Studies': '→ 複数のStudyで始める',
     '💡 **Empty State**\n\nPlease upload a count matrix and set metadata in the **Upload** tab first.': '💡 **データがありません**\n\nまず **アップロード** タブでカウント行列を読み込み、メタデータを設定してください。',
     '⚡ Batch DEG Analysis': '⚡ バッチ DEG 解析',
-    "Select the contrasts to run and click 'Run All'.": '実行するコントラストを選び、「すべて実行」を押してください。',
+    "Select the contrasts to run and click 'Run All Selected'.": '実行するコントラストを選び、「すべて実行」を押してください。',
     'Both (Up + Down)': '両方（Up + Down）',
     '💡 **Empty State**\n\nPlease run differential expression analysis in the **DEG** tab first.': '💡 **データがありません**\n\nまず **DEG** タブで発現変動解析を実行してください。',
     'Network & Functional Analysis': 'ネットワーク・機能解析',

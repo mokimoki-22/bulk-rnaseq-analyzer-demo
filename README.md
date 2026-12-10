@@ -10,11 +10,11 @@ ATAC core（count matrix / 解析済みDARの標準化、DAR推定、GENCODE TSS
 promoter / nearest-TSS mapping）を提供します。UIはPhase 2で追加し、
 RNA--ATAC統合（レベル1）はPhase 4で追加しました。
 
-Phase 2では`Multi-omics`内の`ATAC-seq`サブタブで、peak count matrixまたは解析済み
+Phase 2では`Multi-omics`（日本語UI: マルチオミクス）内の`ATAC-seq`サブタブで、peak count matrixまたは解析済み
 DAR tableを単独解析できます。検証サマリー、明示的なannotation設定、任意の
 user-provided peak--gene mapping、unmapped peak表、DAR/annotationの記述的可視化を提供します。
 
-Phase 4では`Multi-omics`内の`Integration`サブタブで、RNAのDEGとATACのDARを遺伝子単位で
+Phase 4では`Multi-omics`内の`Integration`（日本語UI: 統合解析）サブタブで、RNAのDEGとATACのDARを遺伝子単位で
 突き合わせます（レベル1）。RNAとATACのcontrast（reference/test）は明示指定が必須で、
 未指定または不一致の場合は実行できません。ラベルは入力どおりに扱われるため、reference/testを
 取り違えると増減が逆に解釈されますが、データからは検出できません。元のDAR表・DEGの比較方向を確認してください。
@@ -110,8 +110,8 @@ count matrixは`chr1:100200-100700`形式または`chrom,start,end`列形式、�
 推測せず呼び出し側が指定します。サンプル入力は`sample_data/BRIM_ATAC_*`にあります。
 
 count matrixの正規化はDESeq2 median-of-ratios、total reads in peaks、user-supplied
-size factorsに対応します。事前フィルタは既定無効で、有効時の初期候補は全サンプル合計
-count 10未満の除外です。選択方式、size factor、入力・除外・解析peak数は返却DataFrameの
+size factorsに対応します。事前フィルタは既定無効で、有効時の初期候補は、比較する2群（基準群・比較群）の
+サンプルの合計count 10未満のpeakを除外する設定です。選択方式、size factor、入力・除外・解析peak数は返却DataFrameの
 `attrs`に保持され、共有manifestへ記録されます。
 
 ## 有意性の判定規則

@@ -46,4 +46,4 @@ Gene-level designs were planted independently in RNA and ATAC (70 concordant act
 
 Read the table for two things: the diagonal (recovery) and cells where a planted two-modality class is called as a *different* two-modality class (should be 0). Misses appear as a single-modality call (`atac_only` / `rna_only_on_mapped_peak`) because one of the two modalities fell below the power limit.
 
-_Report generated in 342 s._
+_Report generated in 247 s._

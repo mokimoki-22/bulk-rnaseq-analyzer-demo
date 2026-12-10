@@ -235,8 +235,9 @@ manifest. (Design §7.2)
 ## I-3. Module boundaries
 
 **I-3.1 — Analysis modules are Streamlit-free.**
-`brim_atac.py`, `brim_multiomics.py`, `brim_tf_integration.py`, and
-`brim_provenance.py` must not import streamlit, read or write
+`brim_atac.py`, `brim_multiomics.py`, `brim_tf_integration.py`,
+`brim_provenance.py`, `brim_motif_import.py`, `brim_integration_enrichment.py`,
+`brim_significance.py` and `brim_safe_text.py` must not import streamlit, read or write
 `st.session_state`, call `st.error` / `st.warning` / `st.stop`, or build
 download widgets.
 
@@ -302,6 +303,7 @@ A user who never touches the Multi-omics tab must see the same behavior as
 in v1.1.0, except for the additions specified in Phase 0.5 (NA flags,
 unified manifest, external-service notices). Existing RNA tests must keep
 passing without modification.
+User-decided exceptions: the unified significance boundary rule, the real VST, and the top-N heatmap restriction (see PLAN.md and CHANGELOG.md).
 
 **I-6.2 — Level gating.** Level 2 requires level 1 results; level 3
 requires level 2. Upstream changes invalidate all downstream levels. Never

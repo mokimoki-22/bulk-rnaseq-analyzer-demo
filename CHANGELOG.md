@@ -53,6 +53,10 @@
 
 ### Changed
 
+- 有意性の規則を全域で「padj < 閾値 かつ |log2FC| >= 閾値」に統一（RNA画面は以前 |log2FC| > 閾値、統合・ATAC・TF・motifは padj <= 閾値 だったため、境界値の遺伝子・peakの判定が変わる。log2FC = 0 は方向を持たない）。VSTを実VSTにした（以前は常にlog1p(CPM)へフォールバックしVSTと表示）。Top-Nヒートマップは有意DEGのみ。Exportに `0.3_RNA_Sample_Conditions.csv` と `ATAC/sample_conditions.csv` を追加し、ZIP内CSVの改行をLFに固定。
+- 入力: HTSeq/STARの集計行、featureCountsのコメント行・注釈列、Excelの末尾空列・空行を除外または無視して通知。区切り文字をヘッダーから判別。ATACのピークIDは `chr1-100-200`・`chr1_100_200` も受理。
+- 検証: 合成データの真値に対する感度・偽陽性率の測定（`docs/validation_report.md`、`tests/test_validation_synthetic.py`）を追加。
+
 - 同梱RNAサンプルのQC PCAで重複遺伝子名を許容し、サンプル読込では既存のcount合算規則を適用して
   DEGの重複ラベルエラーを解消。合算件数は画面とprovenanceへ記録する。
 - Phase 4のIntegrationでLevel 1を再実行すると、ORA・レベル2・motifの保存結果も消去される（以前は再実行後もORA結果が
