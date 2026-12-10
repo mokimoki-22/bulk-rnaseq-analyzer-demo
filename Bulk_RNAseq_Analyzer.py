@@ -18,7 +18,7 @@ import brim_integration_enrichment
 import brim_motif_import
 import brim_multiomics
 import brim_provenance
-from brim_safe_text import html_text, md_text, ncbi_gene_url
+from brim_safe_text import csv_file_bytes, csv_safe, html_text, md_text, ncbi_gene_url, with_csv_bom
 from brim_significance import direction_masks, down_mask, select_genes, significant_mask, up_mask
 import brim_tf_integration
 from scipy import stats
@@ -563,6 +563,21 @@ def bh_over_combined(p_values, eligible):
     if use.any():
         padj[use] = multipletests(p_values[use], method="fdr_bh")[1]
     return padj
+
+
+def download_button(label, data, file_name=None, mime=None, **kwargs):
+    """st.download_button; CSV files get a UTF-8 BOM so Excel on Japanese Windows does not read them as Shift-JIS."""
+    if str(file_name or "").lower().endswith(".csv") or mime == "text/csv":
+        data = with_csv_bom(data)
+    return st.download_button(label, data, file_name=file_name, mime=mime, **kwargs)
+
+
+def zip_entry_data(name, data):
+    """ZIP entry content: text CSV entries carry the same BOM as the single-file downloads.
+
+    Entries that are already bytes (the pinned reference ID map) are exact artifacts whose hash is recorded
+    elsewhere, so they are written unchanged."""
+    return with_csv_bom(data) if isinstance(data, str) and str(name).lower().endswith(".csv") else data
 
 
 def log_analysis_replacing(action, details=""):
@@ -1549,28 +1564,28 @@ def collect_all_results():
     }
     counts = {"rna": None, "atac": None}
     if st.session_state["counts_df"] is not None:
-        files["0.1_Raw_Counts.csv"] = st.session_state["counts_df"].to_csv(lineterminator="\n")
+        files["0.1_Raw_Counts.csv"] = st.session_state["counts_df"].pipe(csv_safe).to_csv(lineterminator="\n")
     _rna_sample_meta = st.session_state.get("metadata")
     if st.session_state["counts_df"] is not None and _rna_sample_meta is not None and len(_rna_sample_meta):
         _listed = _rna_sample_meta.loc[_rna_sample_meta.index.isin(st.session_state["counts_df"].columns)]
-        files["0.3_RNA_Sample_Conditions.csv"] = _listed.rename_axis("sample").to_csv(lineterminator="\n")
+        files["0.3_RNA_Sample_Conditions.csv"] = _listed.rename_axis("sample").pipe(csv_safe).to_csv(lineterminator="\n")
     if st.session_state.get("qc_filtered_df") is not None:
-        files["0.2_QC_Filtered_Counts.csv"] = st.session_state["qc_filtered_df"].to_csv(lineterminator="\n")
+        files["0.2_QC_Filtered_Counts.csv"] = st.session_state["qc_filtered_df"].pipe(csv_safe).to_csv(lineterminator="\n")
     if st.session_state["deg_results"] is not None:
-        files["1.1_DEG_Results.csv"] = st.session_state["deg_results"].to_csv(lineterminator="\n")
+        files["1.1_DEG_Results.csv"] = st.session_state["deg_results"].pipe(csv_safe).to_csv(lineterminator="\n")
     batch_details = []
     for index, (contrast, result) in enumerate(sorted(st.session_state.get("batch_deg_results", {}).items()), 1):
         file_name = f"Batch_DEG/contrast_{index:03}.csv"
-        files[file_name] = result.to_csv(lineterminator="\n")
+        files[file_name] = result.pipe(csv_safe).to_csv(lineterminator="\n")
         batch_details.append({"contrast": str(contrast), "result_file": file_name,
                               "samples_by_condition": result.attrs.get("samples_by_condition"),
                               "warnings": result.attrs.get("warnings", [])})
     if st.session_state.get("tf_collectri") is not None:
-        files["2.1_TF_CollecTRI.csv"] = st.session_state["tf_collectri"].to_csv(lineterminator="\n")
+        files["2.1_TF_CollecTRI.csv"] = st.session_state["tf_collectri"].pipe(csv_safe).to_csv(lineterminator="\n")
     if st.session_state.get("tf_dorothea") is not None:
-        files["2.2_TF_DoRothEA.csv"] = st.session_state["tf_dorothea"].to_csv(lineterminator="\n")
+        files["2.2_TF_DoRothEA.csv"] = st.session_state["tf_dorothea"].pipe(csv_safe).to_csv(lineterminator="\n")
     if st.session_state.get("ciber_results") is not None:
-        files["3.1_Immune_Deconvolution.csv"] = st.session_state["ciber_results"].to_csv(lineterminator="\n")
+        files["3.1_Immune_Deconvolution.csv"] = st.session_state["ciber_results"].pipe(csv_safe).to_csv(lineterminator="\n")
         
     _notebook = build_analysis_notebook()
     if _notebook is not None:
@@ -1635,7 +1650,7 @@ def collect_all_results():
         inputs["rna"] = {
             "source_mode": "count_matrix",
             "count_matrix": {"file_name": "0.1_Raw_Counts.csv",
-                             "sha256": brim_provenance.file_checksum(files["0.1_Raw_Counts.csv"].encode("utf-8")),
+                             "sha256": brim_provenance.file_checksum(csv_file_bytes(files["0.1_Raw_Counts.csv"])),
                              "representation": "BRIM exported count matrix (UTF-8 CSV), after input preparation"},
             "source_files": st.session_state["rna_input_files"],
             "is_sample_data": st.session_state.get("is_sample_data", False),
@@ -1644,7 +1659,7 @@ def collect_all_results():
     if atac_results is not None:
         _atac_sample_meta = st.session_state.get("atac_metadata")
         if _atac_sample_meta is not None and len(_atac_sample_meta):
-            files["ATAC/sample_conditions.csv"] = _atac_sample_meta.rename_axis("sample").to_csv(lineterminator="\n")
+            files["ATAC/sample_conditions.csv"] = _atac_sample_meta.rename_axis("sample").pipe(csv_safe).to_csv(lineterminator="\n")
         report = st.session_state.get("atac_validation_report") or {}
         source, atac_counts = brim_provenance.describe_atac_data(
             st.session_state.get("atac_input_provenance") or {
@@ -1680,17 +1695,17 @@ def collect_all_results():
             "user_provided_mapping": st.session_state.get("atac_applied_user_mapping"),
         }
         counts["atac"] = atac_counts
-        files["ATAC/dar_standardized.csv"] = atac_results.to_csv(index=False, lineterminator="\n")
+        files["ATAC/dar_standardized.csv"] = atac_results.pipe(csv_safe).to_csv(index=False, lineterminator="\n")
         if "is_significant" in atac_results:
             files["ATAC/dar_significant.csv"] = atac_results.loc[
                 atac_results["is_significant"].astype(bool)
-            ].to_csv(index=False, lineterminator="\n")
+            ].pipe(csv_safe).to_csv(index=False, lineterminator="\n")
         if report.get("source_mode") == "count_matrix" and st.session_state.get("atac_counts_df") is not None:
-            files["ATAC/peak_counts.csv"] = st.session_state["atac_counts_df"].to_csv(index=False, lineterminator="\n")
+            files["ATAC/peak_counts.csv"] = st.session_state["atac_counts_df"].pipe(csv_safe).to_csv(index=False, lineterminator="\n")
         if st.session_state.get("atac_peak_gene_edges") is not None:
-            files["ATAC/peak_gene_edges.csv"] = st.session_state["atac_peak_gene_edges"].to_csv(index=False, lineterminator="\n")
+            files["ATAC/peak_gene_edges.csv"] = st.session_state["atac_peak_gene_edges"].pipe(csv_safe).to_csv(index=False, lineterminator="\n")
         if st.session_state.get("atac_unmapped_peaks") is not None:
-            files["ATAC/unmapped_peaks.csv"] = st.session_state["atac_unmapped_peaks"].to_csv(index=False, lineterminator="\n")
+            files["ATAC/unmapped_peaks.csv"] = st.session_state["atac_unmapped_peaks"].pipe(csv_safe).to_csv(index=False, lineterminator="\n")
         files["ATAC/atac_validation.json"] = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False)
         if st.session_state.get("atac_reference_metadata") is not None:
             files["Provenance/reference_manifest.json"] = json.dumps(
@@ -1709,7 +1724,7 @@ def collect_all_results():
         tf_runs, _tf_stale = _current_tf_level2_runs(integration_genes)
         if tf_runs:
             tf_block = brim_tf_integration.build_tf_summary(tf_runs, next(iter(tf_runs.values()))["network_info"])
-            files["Integration/tf_candidates.csv"] = brim_tf_integration.combine_tf_tables(tf_runs).to_csv(index=False, lineterminator="\n")
+            files["Integration/tf_candidates.csv"] = brim_tf_integration.combine_tf_tables(tf_runs).pipe(csv_safe).to_csv(index=False, lineterminator="\n")
             files["Integration/tf_summary.json"] = json.dumps(tf_block, indent=2, ensure_ascii=False, allow_nan=False)
             exported_provenance["tf_level2"] = tf_block
             # Level 3 needs a current Level 2 result and peak sets that still match (I-6.2); like Level 2 it is rebuilt
@@ -1726,8 +1741,8 @@ def collect_all_results():
                     motif_bundle, motif_source, motif_state, tf_runs, float(st.session_state.get("tf_level3_alpha", 0.05))))
                 exported_provenance["tf_level3"] = brim_motif_import.build_motif_summary(
                     motif_source, motif_state, float(st.session_state.get("tf_level3_alpha", 0.05)))
-        files["Integration/integration_edges.csv"] = integration_edges.to_csv(index=False, lineterminator="\n")
-        files["Integration/gene_summary.csv"] = integration_genes.to_csv(index=False, lineterminator="\n")
+        files["Integration/integration_edges.csv"] = integration_edges.pipe(csv_safe).to_csv(index=False, lineterminator="\n")
+        files["Integration/gene_summary.csv"] = integration_genes.pipe(csv_safe).to_csv(index=False, lineterminator="\n")
         files["Integration/summary.json"] = json.dumps(
             integration_summary or {}, indent=2, ensure_ascii=False, allow_nan=False
         )
@@ -1749,7 +1764,7 @@ def collect_all_results():
             for library_type, library_result in ora_result.get("libraries", {}).items():
                 result_frame = library_result.get("results")
                 if isinstance(result_frame, pd.DataFrame):
-                    files[f"Integration/ORA/{integration_class}_{library_type}.csv"] = result_frame.to_csv(index=False, lineterminator="\n")
+                    files[f"Integration/ORA/{integration_class}_{library_type}.csv"] = result_frame.pipe(csv_safe).to_csv(index=False, lineterminator="\n")
         files["Integration/ORA/history.json"] = json.dumps(ora_history, indent=2, ensure_ascii=False, allow_nan=False)
         settings["integration"] = exported_provenance if integration_provenance is not None or tf_runs else None
         counts["integration"] = {
@@ -2227,8 +2242,8 @@ def _render_atac_results(lang):
     st.caption(_atac_plot_caption(results, (st.session_state.get("atac_validation_report") or {}).get("thresholds"),
                                   "DAR peak", lang))
     st.dataframe(results, width="stretch")
-    st.download_button(
-        ui("Download DAR table", lang, "DAR表をダウンロード"), results.to_csv(index=False, lineterminator="\n").encode("utf-8"),
+    download_button(
+        ui("Download DAR table", lang, "DAR表をダウンロード"), results.pipe(csv_safe).to_csv(index=False, lineterminator="\n").encode("utf-8"),
         file_name="BRIM_ATAC_DAR_results.csv", mime="text/csv", key="atac_download_dar",
     )
     edges = st.session_state.get("atac_peak_gene_edges")
@@ -2240,9 +2255,9 @@ def _render_atac_results(lang):
     elif edges is not None:
         st.subheader(ui("Peak–gene annotation", lang, "peak–geneアノテーション"))
         st.dataframe(edges, width="stretch")
-        st.download_button(
+        download_button(
             ui("Download peak–gene edges", lang, "peak–gene edgeをダウンロード"),
-            edges.to_csv(index=False, lineterminator="\n").encode("utf-8"), file_name="BRIM_ATAC_peak_gene_edges.csv",
+            edges.pipe(csv_safe).to_csv(index=False, lineterminator="\n").encode("utf-8"), file_name="BRIM_ATAC_peak_gene_edges.csv",
             mime="text/csv", key="atac_download_edges",
         )
     unmapped = st.session_state.get("atac_unmapped_peaks")
@@ -3053,7 +3068,7 @@ def _motif_zip_bytes(bundle):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for path, text in bundle.items():
-            archive.writestr(path, text)
+            archive.writestr(path, zip_entry_data(path, text))
     return buffer.getvalue()
 
 
@@ -3215,7 +3230,7 @@ def _render_tf_level3_ui(genes, lang):
     if source is None:
         return
     bundle = brim_motif_import.build_motif_bundle(peak_sets, source["app_version"], source["generated_at"])
-    st.download_button(ui("Download the motif analysis files (ZIP)", lang, "motif解析用ファイルをダウンロード（ZIP）"),
+    download_button(ui("Download the motif analysis files (ZIP)", lang, "motif解析用ファイルをダウンロード（ZIP）"),
                        _motif_zip_bytes(bundle), "MotifAnalysis.zip", "application/zip", key="tf_level3_download")
     commands = brim_motif_import.build_homer_commands(peak_sets)
     if commands:
@@ -3367,7 +3382,7 @@ def _render_integration_ui(lang):
                               "summary": comparison["summary"]}
                 st.session_state["p7_partial_result"] = {
                     "binding": binding, "table": comparison["gene_comparison"],
-                    "csv": comparison["gene_comparison"].to_csv(index=False, lineterminator="\n"),
+                    "csv": comparison["gene_comparison"].pipe(csv_safe).to_csv(index=False, lineterminator="\n"),
                     "provenance_json": json.dumps(provenance, ensure_ascii=False, indent=2, allow_nan=False),
                 }
             except (ValueError, TypeError, KeyError) as error:
@@ -3380,9 +3395,9 @@ def _render_integration_ui(lang):
             st.dataframe(partial["table"], width="stretch")
             partial_zip = io.BytesIO()
             with zipfile.ZipFile(partial_zip, "w") as partial_archive:
-                partial_archive.writestr("gene_comparison.csv", partial["csv"])
+                partial_archive.writestr("gene_comparison.csv", zip_entry_data("gene_comparison.csv", partial["csv"]))
                 partial_archive.writestr("provenance.json", partial["provenance_json"])
-            st.download_button(ui("Download partial comparison and conditions (ZIP)", lang,
+            download_button(ui("Download partial comparison and conditions (ZIP)", lang,
                                   "部分比較の結果と条件をダウンロード（ZIP）"), partial_zip.getvalue(),
                                "partial_comparison.zip", "application/zip", key="p7_download_partial")
     st.caption(ui(
@@ -4796,9 +4811,9 @@ with tab_deg, tab_guard():
                 for _contrast_name, _res_dl in st.session_state["batch_deg_results"].items():
                     for _warning in _res_dl.attrs.get("warnings", []):
                         st.warning(f"{md_text(_contrast_name)}: {md_text(_warning)}")
-                    st.download_button(
+                    download_button(
                         f"📥 {_contrast_name}.csv",
-                        _res_dl.to_csv(lineterminator="\n"),
+                        _res_dl.pipe(csv_safe).to_csv(lineterminator="\n"),
                         f"{_contrast_name}.csv",
                         help=ui("CSV does not include sample information; use the ZIP to keep it with the results.", lang,
                                 "CSVには検体数や警告が含まれません。結果と一緒に保存するにはZIPを使ってください。"),
@@ -4806,11 +4821,11 @@ with tab_deg, tab_guard():
                     )
                     _batch_bundle = io.BytesIO()
                     with zipfile.ZipFile(_batch_bundle, "w", zipfile.ZIP_DEFLATED) as _batch_zip:
-                        _batch_zip.writestr("results.csv", _res_dl.to_csv(lineterminator="\n"))
+                        _batch_zip.writestr("results.csv", zip_entry_data("results.csv", _res_dl.pipe(csv_safe).to_csv(lineterminator="\n")))
                         _batch_zip.writestr("sample_information.json", json.dumps(
                             {"contrast": _contrast_name, "samples_by_condition": _res_dl.attrs.get("samples_by_condition"),
                              "warnings": _res_dl.attrs.get("warnings", [])}, ensure_ascii=False, indent=2))
-                    st.download_button(f"📦 {_contrast_name} results and sample information",
+                    download_button(f"📦 {_contrast_name} results and sample information",
                                        _batch_bundle.getvalue(), f"{_contrast_name}_results.zip",
                                        mime="application/zip", key=f"dl_batch_info_{_contrast_name}")
                 
@@ -5140,9 +5155,9 @@ with tab_deg, tab_guard():
                 st.dataframe(_filtered_df, width="stretch", height=250)
 
                 # CSVダウンロード
-                st.download_button(
+                download_button(
                     "📥 " + (ui('Download gene list (CSV)', lang, '遺伝子一覧をCSVでダウンロード')),
-                    _filtered_df.to_csv(index=False, lineterminator="\n"),
+                    _filtered_df.pipe(csv_safe).to_csv(index=False, lineterminator="\n"),
                     "venn_gene_list.csv", "text/csv",
                     key="dl_venn_genes"
                 )
@@ -5182,8 +5197,8 @@ with tab_deg, tab_guard():
                             )
                             _fig_vk.update_layout(yaxis={"categoryorder": "total ascending", "title": ""}, font=dict(size=11))
                             st.plotly_chart(_fig_vk, width="stretch")
-                            st.download_button(
-                                ui("📥 KEGG CSV", lang), _vk_df.to_csv(index=False, lineterminator="\n"),
+                            download_button(
+                                ui("📥 KEGG CSV", lang), _vk_df.pipe(csv_safe).to_csv(index=False, lineterminator="\n"),
                                 "venn_kegg.csv", "text/csv", key="dl_venn_kegg"
                             )
 
@@ -5211,8 +5226,8 @@ with tab_deg, tab_guard():
                             )
                             _fig_vg.update_layout(yaxis={"categoryorder": "total ascending", "title": ""}, font=dict(size=11))
                             st.plotly_chart(_fig_vg, width="stretch")
-                            st.download_button(
-                                ui("📥 GO CSV", lang), _vg_df.to_csv(index=False, lineterminator="\n"),
+                            download_button(
+                                ui("📥 GO CSV", lang), _vg_df.pipe(csv_safe).to_csv(index=False, lineterminator="\n"),
                                 "venn_go.csv", "text/csv", key="dl_venn_go"
                             )
 
@@ -5564,9 +5579,9 @@ Identifies genes whose response to treatment is modulated by another variable (e
                         },
                         width="stretch"
                     )
-                    st.download_button(
+                    download_button(
                         "📥 " + (ui('Download interaction results CSV', lang, '交互作用解析結果 CSV')),
-                        _sig_ia.to_csv(lineterminator="\n"),
+                        _sig_ia.pipe(csv_safe).to_csv(lineterminator="\n"),
                         "interaction_results.csv",
                         key="dl_ia_btn"
                     )
@@ -5972,7 +5987,7 @@ The Volcano Plot displays log2FoldChange (x-axis) and statistical significance �
                 except TypeError:
                     st.plotly_chart(fig_v, width="stretch", config=plotly_config)
                 img_v = get_img_bytes(fig_v, img_format, img_dpi)
-                if img_v: st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
+                if img_v: download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
         
         with m_tab:
             sel_font, img_format, img_dpi, up_color, down_color, fig_width, fig_height, fig_font_sz = render_plot_settings("m")
@@ -5998,7 +6013,7 @@ The MA Plot shows mean expression (baseMean, x-axis, log scale) vs. log2FoldChan
             fig_m.update_layout(width=fig_width, height=fig_height, font=dict(family=sel_font, size=fig_font_sz))
             st.plotly_chart(fig_m, width="stretch", config=plotly_config)
             img_m = get_img_bytes(fig_m, img_format, img_dpi)
-            if img_m: st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_m, f"ma_plot.{img_format}", key="dl_m_btn")
+            if img_m: download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_m, f"ma_plot.{img_format}", key="dl_m_btn")
 
 
 
@@ -6080,7 +6095,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                 st.plotly_chart(fig_h, width="stretch", config=plotly_config)
                 img_h = get_img_bytes(fig_h, img_format, img_dpi)
                 if img_h:
-                    st.download_button(ui("📥 Download heatmap ({format})", lang, format=img_format.upper()),
+                    download_button(ui("📥 Download heatmap ({format})", lang, format=img_format.upper()),
                                        img_h, f"heatmap.{img_format}", key="dl_h_btn")
             else:
                 st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'log2FC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「log2FC 閾値」を小さく（例: 0.5）、「padj閾値」を大きく（例: 0.1）してから再実行してみてください。')))
@@ -6177,7 +6192,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                 img_gp = get_img_bytes(fig_gp, img_format, img_dpi)
                 if img_gp:
                     file_name_gp = f"gene_plot_panel.{img_format}"
-                    st.download_button(ui("📥 Download ({format})", lang, format=img_format.upper()),
+                    download_button(ui("📥 Download ({format})", lang, format=img_format.upper()),
                                        img_gp, file_name_gp, key="dl_gp_btn")
 
 # TAB 4: NETWORK
@@ -6334,7 +6349,7 @@ with tab_network, tab_guard():
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
-                    st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"kegg_plot.{img_format}", key="dl_kegg_btn")
+                    download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"kegg_plot.{img_format}", key="dl_kegg_btn")
                 else:
                     st.error(f"⚠️ {t('format', lang)}: {img_format.upper()} Error. Kaleido needs a restart.")
                 
@@ -6422,7 +6437,7 @@ with tab_network, tab_guard():
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
-                    st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"go_plot.{img_format}", key="dl_go_btn")
+                    download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"go_plot.{img_format}", key="dl_go_btn")
                 else:
                     st.error(f"⚠️ {t('format', lang)}: {img_format.upper()} Error. Kaleido needs a restart.")
                 
@@ -6502,7 +6517,7 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
-                    st.download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"gsea_plot.{img_format}", key="dl_gsea_btn")
+                    download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"gsea_plot.{img_format}", key="dl_gsea_btn")
                 else:
                     st.error(f"⚠️ {t('format', lang)}: {img_format.upper()} Error. Kaleido needs a restart.")
                 
@@ -6558,7 +6573,7 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
                         img_s = get_string_network_img(sig_genes, st.session_state["sp"]["string_id"], flavor=string_flavor, event=_service_event)
                     if img_s:
                         st.image(img_s, caption="STRING Interaction Network (Top Genes)")
-                        st.download_button(ui("📥 Download STRING Network Image", lang), img_s, "string_network.png", key="dl_string_btn")
+                        download_button(ui("📥 Download STRING Network Image", lang), img_s, "string_network.png", key="dl_string_btn")
                     else:
                         st.error(ui("Could not fetch STRING network. Check internet or species ID.", lang))
             st.warning(t("string_tip", lang))
@@ -6716,9 +6731,9 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                     st.plotly_chart(fig_c_tf, width="stretch", config=plotly_config)
                     img_c_tf = get_img_bytes(fig_c_tf, img_format, img_dpi)
                     if img_c_tf:
-                        st.download_button(ui("Download plot", lang), img_c_tf, f"tf_collectri.{img_format}", key="dl_ctr_btn")
-                    st.download_button(ui("Download CSV (CollecTRI)", lang),
-                                       acts_c.to_csv(lineterminator="\n"), "tf_collectri.csv", "text/csv", key="dl_ctr_csv")
+                        download_button(ui("Download plot", lang), img_c_tf, f"tf_collectri.{img_format}", key="dl_ctr_btn")
+                    download_button(ui("Download CSV (CollecTRI)", lang),
+                                       acts_c.pipe(csv_safe).to_csv(lineterminator="\n"), "tf_collectri.csv", "text/csv", key="dl_ctr_csv")
 
                 with res_d_tab:
                     st.caption(ui("{count} TFs estimated (DoRothEA)", lang, count=acts_d.shape[1]))
@@ -6729,9 +6744,9 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                         st.plotly_chart(fig_d_tf, width="stretch", config=plotly_config)
                         img_d_tf = get_img_bytes(fig_d_tf, img_format, img_dpi)
                         if img_d_tf:
-                            st.download_button(ui("Download plot", lang), img_d_tf, f"tf_dorothea.{img_format}", key="dl_dor_btn")
-                    st.download_button(ui("Download CSV (DoRothEA)", lang),
-                                       acts_d.to_csv(lineterminator="\n"), "tf_dorothea.csv", "text/csv", key="dl_dor_csv")
+                            download_button(ui("Download plot", lang), img_d_tf, f"tf_dorothea.{img_format}", key="dl_dor_btn")
+                    download_button(ui("Download CSV (DoRothEA)", lang),
+                                       acts_d.pipe(csv_safe).to_csv(lineterminator="\n"), "tf_dorothea.csv", "text/csv", key="dl_dor_csv")
 
                 with res_cons_tab:
                     shared_tfs = sorted(set(acts_c.columns) & set(acts_d.columns))
@@ -6774,7 +6789,7 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                         st.plotly_chart(fig_cons_hm, width="stretch", config=plotly_config)
                         img_cons = get_img_bytes(fig_cons_hm, img_format, img_dpi)
                         if img_cons:
-                            st.download_button(ui("Download consensus heatmap", lang), img_cons,
+                            download_button(ui("Download consensus heatmap", lang), img_cons,
                                                f"tf_consensus.{img_format}", key="dl_cons_btn")
         with nt4:
             st.subheader(ui("Cell-type Scoring / Deconvolution", lang))
@@ -6974,13 +6989,13 @@ This implementation does not estimate statistical confidence (no permutation-bas
                     st.plotly_chart(fig_decon, width="stretch", config=plotly_config)
                     img_dc = get_img_bytes(fig_decon, img_format, img_dpi)
                     if img_dc:
-                        st.download_button(ui("Download plot", lang), img_dc,
+                        download_button(ui("Download plot", lang), img_dc,
                                            f"celltype_viz.{img_format}", key="dl_dc_btn")
 
                 _dl_label = "Download CSV (scores)" if _is_builtin_res else "Download CSV (fractions)"
                 _dl_filename = "deconvolution_scores.csv" if _is_builtin_res else "deconvolution_fractions.csv"
-                st.download_button(_dl_label,
-                                   ciber_df.to_csv(lineterminator="\n"), _dl_filename,
+                download_button(_dl_label,
+                                   ciber_df.pipe(csv_safe).to_csv(lineterminator="\n"), _dl_filename,
                                    "text/csv", key="dl_dc_csv")
                 st.dataframe(
                     ciber_df,
@@ -7065,7 +7080,7 @@ Visualize the correlation between two genes as a scatter plot. Displays Pearson 
                     _img_corr = get_img_bytes(_fig_corr, img_format, img_dpi)
                     _corr_file_stem = re.sub(r"[^\w.\-]+", "_", f"correlation_{_gene_a}_{_gene_b}")[:120]
                     if _img_corr:
-                        st.download_button(ui("📥 Download ({format})", lang, format=img_format.upper()),
+                        download_button(ui("📥 Download ({format})", lang, format=img_format.upper()),
                                            _img_corr, f"{_corr_file_stem}.{img_format}", key="dl_corr_btn")
                 else:
                     st.info(ui('Please select two different genes for Gene A and Gene B.', lang, 'Gene A と Gene B に異なる遺伝子を選択してください。/ Please select two different genes.'))
@@ -7197,9 +7212,9 @@ with tab_meta, tab_guard():
         # Download full LFC matrix (unfiltered) containing meta_padj
         _export_meta = pd.concat([_lfc_mat, _padj_mat[['meta_padj']]], axis=1)
         st.session_state["lfc_meta_matrix"] = _export_meta.copy()
-        st.download_button(
+        download_button(
             ui('📥 Download LFC Matrix CSV', lang, '📥 LFC統合マトリクス CSV'),
-            _export_meta.to_csv(lineterminator="\n"),
+            _export_meta.pipe(csv_safe).to_csv(lineterminator="\n"),
             "lfc_integrated_matrix.csv",
             key="meta_dl_lfc"
         )
@@ -7308,8 +7323,8 @@ with tab_export:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             for f, d in export_files.items():
-                z.writestr(f, d)
-        st.download_button(
+                z.writestr(f, zip_entry_data(f, d))
+        download_button(
             ui("📦 Download Results ZIP", lang),
             buf.getvalue(),
             "results.zip",
@@ -7319,9 +7334,9 @@ with tab_export:
         
         st.divider()
         st.subheader(ui("📝 Reproducibility", lang))
-        st.download_button(t("dl_report", lang), export_files["Provenance/manifest.json"],
+        download_button(t("dl_report", lang), export_files["Provenance/manifest.json"],
                            "manifest.json", "application/json")
-        st.download_button(ui("Download provenance (Markdown)", lang, "Provenanceをダウンロード (Markdown)"),
+        download_button(ui("Download provenance (Markdown)", lang, "Provenanceをダウンロード (Markdown)"),
                            export_files["Provenance/manifest.md"], "manifest.md", "text/markdown")
     else:
         _is_jp = st.session_state.get("lang_display", "日本語") == "日本語"
@@ -7380,7 +7395,7 @@ with tab_info:
         
         _notebook_md = build_analysis_notebook()  # the Info tab needs only the log, not the whole ZIP
         if _notebook_md is not None:
-            st.download_button(t("dl_notebook", lang), _notebook_md, "Analysis_Notebook.md")
+            download_button(t("dl_notebook", lang), _notebook_md, "Analysis_Notebook.md")
 
     # ─── References ─────────────────────────────────────────────
     st.divider()

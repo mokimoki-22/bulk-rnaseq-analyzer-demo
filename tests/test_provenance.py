@@ -74,7 +74,8 @@ def test_rna_description_hashes_export_bytes_and_counts_flags():
     results = pd.DataFrame({"padj_is_na": [True, False, True, False],
                             "lfc_is_na": [False, True, True, False]})
     matrix, described = provenance.describe_rna_data(raw, results, metadata)
-    assert matrix["sha256"] == hashlib.sha256(raw.encode()).hexdigest()
+    # The exported CSV starts with a UTF-8 BOM, so the recorded checksum covers BOM + text.
+    assert matrix["sha256"] == hashlib.sha256(("﻿" + raw).encode("utf-8")).hexdigest()
     assert described["na_counts"] == {"padj_is_na": 2, "lfc_is_na": 2}
     assert described["samples_by_condition"] == {"control": 3, "treated": 3}
     assert described["input_genes"] == 8

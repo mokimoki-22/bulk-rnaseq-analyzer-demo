@@ -16,6 +16,7 @@ import platform
 from typing import Any, BinaryIO
 
 import pandas as pd
+from brim_safe_text import csv_file_bytes
 
 
 def file_checksum(file_obj: BinaryIO | bytes) -> str:
@@ -106,7 +107,7 @@ particular, padded padj==1 values must not be counted as formerly missing.
 """
     raw = pd.read_csv(io.StringIO(raw_csv), index_col=0)
     matrix = {
-        "file_name": "0.1_Raw_Counts.csv", "sha256": file_checksum(raw_csv.encode("utf-8")),
+        "file_name": "0.1_Raw_Counts.csv", "sha256": file_checksum(csv_file_bytes(raw_csv)),
         "representation": "BRIM exported count matrix (UTF-8 CSV), after input preparation",
     }
     sample_counts = None
