@@ -1,2 +1,6 @@
 [browser]
 gatherUsageStats = false
+
+[server]
+# Large peak x sample count tables (hundreds of thousands of peaks) can exceed Streamlit's 200 MB default.
+maxUploadSize = 1000

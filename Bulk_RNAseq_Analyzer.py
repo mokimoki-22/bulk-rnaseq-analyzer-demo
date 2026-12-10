@@ -895,6 +895,25 @@ def normalize_counts(counts_df, method="log1p", gene_lengths=None):
     return np.log1p(cpm)
 
 
+def round_estimated_counts(raw_df):
+    """Round non-integer (estimated) counts, e.g. Salmon / RSEM / tximport output, to the nearest integer.
+
+    Returns (frame, info).  ``info`` is None when nothing needed rounding, or when the table has missing,
+    non-numeric, infinite or negative values (those keep failing in ``prepare_count_matrix`` with their own message).
+    """
+    numeric = raw_df.apply(pd.to_numeric, errors="coerce")
+    values = numeric.to_numpy(dtype=float)
+    if values.size == 0 or not np.isfinite(values).all() or (values < 0).any():
+        return raw_df, None
+    distance = np.abs(values - np.rint(values))
+    changed = distance > 1e-9
+    if not changed.any():
+        return raw_df, None
+    rounded = pd.DataFrame(np.rint(values), index=raw_df.index, columns=raw_df.columns)
+    return rounded, {"values_rounded": int(changed.sum()), "values_total": int(values.size),
+                     "max_change": float(distance.max())}
+
+
 def prepare_count_matrix(raw_df):
     """Validate raw count input without silently changing invalid values."""
     if raw_df is None or raw_df.empty or raw_df.shape[1] == 0:
@@ -932,7 +951,9 @@ def prepare_count_matrix(raw_df):
     if (values < 0).any():
         raise ValueError(f"{int((values < 0).sum())} negative count value(s) detected.")
     if not np.allclose(values, np.rint(values), rtol=0, atol=1e-9):
-        raise ValueError("Decimal values were detected. Raw integer counts are required.")
+        raise ValueError("Decimal values were detected. Raw integer counts are required. If these are estimated counts "
+                         "(Salmon, RSEM, tximport), tick \"Round non-integer counts\" before loading a Single Study file, "
+                         "or round them yourself and note how.")
 
     # 2**53 is the largest integer a float64 (what DESeq2 works in) holds exactly; real read counts are many orders
     # of magnitude below it.  Checking the column totals too stops int64 sums from wrapping around silently.
@@ -955,7 +976,8 @@ def prepare_count_matrix(raw_df):
 _AGGREGATE_ROW_PATTERN = r"^(?:__(?:no_feature|ambiguous|too_low_aQual|not_aligned|alignment_not_unique)|N_(?:unmapped|multimapping|noFeature|ambiguous))$"
 # featureCounts writes these annotation columns before the samples; "Length" is also common on its own.
 _FEATURECOUNTS_ANNOTATION = ("chr", "start", "end", "strand")
-_ANNOTATION_COLUMN_NAMES = ("length", "gene_length", "entrez", "entrezid", "ncbi_gene_id")
+_ANNOTATION_COLUMN_NAMES = ("length", "gene_length", "entrez", "entrezid", "ncbi_gene_id",
+                            "gene_name", "gene_symbol", "symbol", "gene_biotype", "biotype", "gene_type", "description")
 
 
 def annotation_columns_in(names):
@@ -1038,6 +1060,10 @@ def format_count_input_notes(notes, lang):
             lines.append(ui("Ignored {n} annotation column(s) that are not samples ({names}).", lang,
                             "サンプルではない注釈列を{n}列無視しました（{names}）。",
                             n=len(items), names=shown))
+        elif kind == "rounded_estimated_counts":
+            lines.append(ui("Rounded {n} non-integer (estimated) count value(s) to the nearest integer (largest change {change}).", lang,
+                            "小数の（推定）カウント値{n}個を最も近い整数に丸めました（最大の変化 {change}）。",
+                            n=items[0], change=items[1]))
         elif kind == "transposed":
             lines.append(ui("The matrix has {genes} genes but {samples} samples. Samples should be columns and genes rows; the file may be transposed.", lang,
                             "遺伝子{genes}個に対してサンプルが{samples}個です。列がサンプル、行が遺伝子である必要があります。転置されている可能性があります。",
@@ -3844,6 +3870,13 @@ with tab_upload, tab_guard():
                 if id_mode_sel == t("gene_ids_opt", lang):
                     st.info(ui("Loading sends gene IDs to mygene.info for symbol mapping.", lang,
                                "読み込み時に遺伝子IDを mygene.info へ送信してsymbolに変換します。"))
+                st.checkbox(
+                    ui("Round non-integer counts (Salmon / RSEM estimated counts)", lang, "小数のカウントを整数に丸める（Salmon / RSEM の推定カウント）"),
+                    key="round_estimated_counts",
+                    help=ui("Estimated counts are not integers, which the DEG engine requires. Ticking this rounds every value to the "
+                            "nearest integer when you click Load; the number of values changed is shown and recorded in the export.", lang,
+                            "推定カウントは整数ではなく、DEG解析には整数が必要です。チェックすると、Load時にすべての値を最も近い整数に丸め、"
+                            "変更した個数を表示してエクスポートにも記録します。"))
                 if st.button(ui("Load", lang), type="primary"):
                     with st.status(ui("🎩 Processing...", lang), expanded=True) as status, service_input_attempt() as _load_services:
                         try:
@@ -3868,6 +3901,11 @@ with tab_upload, tab_guard():
                                     st.warning(ui("Gene ID mapping matched {mapped} of {total} unique IDs. Unmapped IDs were retained unchanged.", lang,
                                                   mapped=len(m), total=len(set(ids))))
                                 raw_df.index = [m.get(i, i) for i in ids]
+                            if st.session_state.get("round_estimated_counts", False):
+                                raw_df, _round_info = round_estimated_counts(raw_df)
+                                if _round_info:
+                                    _input_notes.append(("rounded_estimated_counts",
+                                                         [str(_round_info["values_rounded"]), f"{_round_info['max_change']:.3f}"]))
                             _stripped_index = pd.Index([x.strip() if isinstance(x, str) else x for x in raw_df.index])
                             _upload_duplicate_rows = int(_stripped_index.duplicated().sum())
                             counts_df = prepare_count_matrix(raw_df)
