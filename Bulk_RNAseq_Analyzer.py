@@ -817,6 +817,17 @@ def normalize_counts(counts_df, method="log1p", gene_lengths=None):
             return _tpm_unavailable()
     elif method == "VST":
         import streamlit as st
+        # VST takes 20-30 s at 60,000 genes and every tab body runs on every rerun, so keep the last result for the
+        # same matrix (content hash) instead of recomputing it for each widget click.
+        _vst_key = (counts_df.shape, tuple(map(str, counts_df.columns)),
+                    int(pd.util.hash_pandas_object(counts_df, index=True).sum()))
+        _cached = st.session_state.get("_vst_cache")
+        if _cached and _cached["key"] == _vst_key:
+            st.session_state["_vst_fallback"] = _cached["fallback"]
+            if _cached["fallback"]:
+                st.warning(ui("⚠️ VST failed ({error}). Falling back to log1p(CPM). Check that PyDESeq2 is installed correctly.", lang,
+                              error=_cached["error"]))
+            return _cached["result"].copy()
         try:
             try:
                 from pydeseq2.preprocessing import vst_fit_transform      # PyDESeq2 0.4.x
@@ -830,6 +841,7 @@ def normalize_counts(counts_df, method="log1p", gene_lengths=None):
                 _vst_dds.vst(use_design=False)
                 _vst = pd.DataFrame(_vst_dds.layers["vst_counts"], index=counts_df.columns, columns=counts_df.index).T
             st.session_state["_vst_fallback"] = False
+            st.session_state["_vst_cache"] = {"key": _vst_key, "result": _vst, "fallback": False, "error": ""}
             return _vst
         except Exception as _vst_err:
             st.session_state["_vst_fallback"] = True          # the figures must not be labelled "VST" any more
@@ -837,7 +849,9 @@ def normalize_counts(counts_df, method="log1p", gene_lengths=None):
                           error=_vst_err))
             lib_size = counts_df.sum(axis=0)
             cpm = counts_df.div(lib_size, axis=1) * 1e6
-            return np.log1p(cpm)
+            _fallback = np.log1p(cpm)
+            st.session_state["_vst_cache"] = {"key": _vst_key, "result": _fallback, "fallback": True, "error": str(_vst_err)}
+            return _fallback
     lib_size = counts_df.sum(axis=0)
     cpm = counts_df.div(lib_size, axis=1) * 1e6
     return np.log1p(cpm)
@@ -2463,7 +2477,7 @@ def _render_atac_dar_run_controls(counts, metadata, reference, test, lang):
             return
         try:
             result = brim_atac.run_dar(
-                counts, metadata, reference, test, normalization, n_cpus=1,
+                counts, metadata, reference, test, normalization, n_cpus=safe_n_cpus(st.session_state.get("n_cores", 1)),
                 padj_threshold=padj_threshold, lfc_threshold=lfc_threshold,
                 prefilter_enabled=prefilter, prefilter_total_count=threshold, size_factors=factors,
                 allow_single_replicate=True,
@@ -4629,6 +4643,9 @@ with tab_deg, tab_guard():
                     },
                     width="stretch"
                 )
+                if len(res) > 100:
+                    st.caption(ui("Showing the top 100 of {total:,} genes; the full table is in the Export tab.", lang,
+                                  "上位100遺伝子を表示しています（全{total:,}遺伝子）。全結果はExportタブから取得できます。", total=len(res)))
                 
                 # Removed Volcano and MA plots from here (available in Visualization tab)
 
@@ -7044,17 +7061,6 @@ with tab_meta, tab_guard():
         _pval_mat = pd.concat(_pval_frames, axis=1, join="outer")
 
         # ---- 2-2.1 Calculate Meta-p (Fisher's method) ----
-        def _calc_meta_p(row):
-            pvals = row.dropna()
-            if len(pvals) >= 2:
-                try:
-                    _, p = stats.combine_pvalues(pvals, method='fisher')
-                    return p
-                except (ValueError, FloatingPointError):
-                    return np.nan
-            return np.nan
-            # len(pvals)==1の場合はNaNを返す（単一スタディは統合しない）
-
         _n_studies = len(set(_batch_provenance[name] for name in _contrast_names))
         _flipped = opposite_orientation_contrasts(_contrast_names)
         if _flipped:
@@ -7066,17 +7072,13 @@ with tab_meta, tab_guard():
         # 最低_min_studies以上のスタディで検出された遺伝子のみ統合
         _detected_in_n = _pval_mat.notna().sum(axis=1)
         # LFC方向の一貫性チェック
-        # 各遺伝子について全スタディでLFCの符号が一致しているか確認
-        def _check_direction_consistency(row):
-            lfc_vals = _lfc_mat.loc[row.name].dropna()
-            if len(lfc_vals) < 2:
-                return True  # 1スタディなら一致判定不要
-            signs = np.sign(lfc_vals)
-            return (signs == signs.iloc[0]).all()
-
-        _direction_consistent = _pval_mat.apply(_check_direction_consistency, axis=1)
-
-        _integrated_p = _pval_mat.apply(_calc_meta_p, axis=1)
+        # Vectorised over genes (a row-wise apply took ~30 s at 60,000 genes x 6 contrasts on every rerun).
+        _signs = np.sign(_lfc_mat.reindex(_pval_mat.index))
+        _direction_consistent = (_signs.max(axis=1) == _signs.min(axis=1)) | (_signs.notna().sum(axis=1) < 2)
+        _p_count = _pval_mat.notna().sum(axis=1)
+        _fisher_stat = -2.0 * np.log(_pval_mat.clip(lower=np.finfo(float).tiny)).sum(axis=1, skipna=True)
+        _integrated_p = pd.Series(stats.chi2.sf(_fisher_stat, 2 * _p_count.clip(lower=1)), index=_pval_mat.index)
+        _integrated_p[_p_count < 2] = np.nan
 
         # BH補正は実際に統合した遺伝子（統合p値があり、検出スタディ数が足りる遺伝子）だけを母数にする
         _meta_padj_series = bh_over_combined(_integrated_p, _detected_in_n >= _min_studies)

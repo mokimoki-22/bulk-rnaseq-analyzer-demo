@@ -107,3 +107,21 @@ def test_meta_analysis_padj_matches_fisher_combination_and_bh_with_direction_fil
     got = matrix["meta_padj"].reindex(genes)
     assert got.iloc[0] != got.iloc[0]
     assert np.allclose(got.iloc[1:].to_numpy(float), expected.iloc[1:].to_numpy(float), rtol=1e-9)
+
+
+def test_vst_is_computed_once_per_matrix_and_the_cache_follows_the_data():
+    import importlib, numpy as np
+    from rna_support import small_counts
+    module = importlib.import_module("Bulk_RNAseq_Analyzer")
+    counts, _ = small_counts()
+    first = module.normalize_counts(counts, "VST")
+    cached = module.normalize_counts(counts, "VST")
+    assert first is not cached and np.allclose(first.to_numpy(), cached.to_numpy())
+    import streamlit as st
+    key = st.session_state["_vst_cache"]["key"]
+    st.session_state["_vst_cache"]["result"] = st.session_state["_vst_cache"]["result"] * 0 + 7.0   # a sentinel proves the hit path
+    assert (module.normalize_counts(counts, "VST") == 7.0).all().all()
+    changed = counts.copy()
+    changed.iloc[0, 0] += 1
+    refreshed = module.normalize_counts(changed, "VST")
+    assert not (refreshed == 7.0).all().all() and st.session_state["_vst_cache"]["key"] != key
