@@ -97,3 +97,39 @@ def infer_tf_activity(
         # independent ULM fits are safer and reproducible for this case.
         scores, pvalues = dc.mt.ulm(data=data, net=network, tmin=min_targets)
         return scores, pvalues, "ULM fallback"
+
+
+def compare_tf_activity(
+    scores: pd.DataFrame, sample_conditions: pd.Series, reference: str, test: str
+) -> tuple[pd.DataFrame, int, int]:
+    """Rank TFs by how much their activity differs between two sample groups.
+
+    ``difference`` is mean(test) - mean(reference) of the per-sample scores.  This is descriptive: no statistical
+    test is run and no p-value is created, so each sample's score is returned next to the means to show how well
+    the replicates agree.  Samples of other groups are ignored, and a TF with a non-finite score in either group
+    is left out.
+
+    Returns ``(table, n_reference, n_test)``; the table starts with the largest difference in either direction.
+    """
+    conditions = sample_conditions.astype(str)
+    conditions.index = conditions.index.map(str)
+    reference_samples = list(conditions.index[conditions == str(reference)])
+    test_samples = list(conditions.index[conditions == str(test)])
+    if not reference_samples or not test_samples:
+        raise ValueError("Both groups need at least one sample.")
+    scored = scores.copy()
+    scored.index = scored.index.map(str)
+    samples = reference_samples + test_samples
+    missing = [sample for sample in samples if sample not in scored.index]
+    if missing:
+        raise ValueError("No TF activity score for sample(s): " + ", ".join(missing))
+    selected = scored.loc[samples].apply(pd.to_numeric, errors="coerce")
+    selected = selected.loc[:, np.isfinite(selected.to_numpy(dtype=float)).all(axis=0)]
+    mean_reference = selected.loc[reference_samples].mean(axis=0)
+    mean_test = selected.loc[test_samples].mean(axis=0)
+    means = pd.DataFrame(
+        {"difference": mean_test - mean_reference, "mean_test": mean_test, "mean_reference": mean_reference}
+    )
+    table = pd.concat([means, selected.T.add_prefix("score_")], axis=1)
+    order = table["difference"].abs().sort_values(ascending=False, kind="mergesort").index
+    return table.loc[order].rename_axis("TF").reset_index(), len(reference_samples), len(test_samples)

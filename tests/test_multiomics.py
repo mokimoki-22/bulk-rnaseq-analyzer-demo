@@ -153,3 +153,23 @@ def test_padj_equal_to_threshold_is_not_significant_but_lfc_equal_is():
     result = classified(r, e).set_index("gene_key")
     assert not result.loc["EQ_PADJ", "rna_significant"] and not result.loc["EQ_PADJ", "atac_significant"]
     assert result.loc["EQ_LFC", "rna_significant"] and result.loc["EQ_LFC", "atac_significant"]
+
+
+def test_filter_by_gene_symbols_keeps_every_row_ignores_case_and_reports_missing_genes():
+    import pandas as pd
+    import brim_multiomics
+    frame = pd.DataFrame({
+        "gene_symbol": ["Il1b", "Il1b", " Mmp9 ", "Trem2", None], "peak_id": ["p1", "p2", "p3", "p4", "p5"],
+        "atac_log2FoldChange": [0.5, -0.2, 1.0, 0.1, 0.0],
+    })
+    before = frame.copy()
+    view, missing = brim_multiomics.filter_by_gene_symbols(frame, ["il1b", "MMP9", " Nope ", "il1b", ""])
+    assert view["peak_id"].tolist() == ["p1", "p2", "p3"]                  # one-to-many rows are all kept
+    assert missing == ["Nope"]
+    pd.testing.assert_frame_equal(frame, before)                            # the input is not modified
+    exact, absent = brim_multiomics.filter_by_gene_symbols(frame, ["il1b", "Il1b"], match_case=True)
+    assert exact["peak_id"].tolist() == ["p1", "p2"] and absent == ["il1b"]
+    empty, all_missing = brim_multiomics.filter_by_gene_symbols(frame, [])
+    assert empty.empty and all_missing == []
+    with pytest.raises(brim_multiomics.IntegrationError, match="gene_symbol"):
+        brim_multiomics.filter_by_gene_symbols(frame.drop(columns="gene_symbol"), ["Il1b"])

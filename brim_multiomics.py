@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -358,6 +358,28 @@ def extract_gene_set(summary: pd.DataFrame, integration_class: str) -> list[str]
     if not {"gene_symbol", "integration_class"}.issubset(summary):
         raise IntegrationError("Gene summary requires gene_symbol and integration_class.")
     return sorted(summary.loc[summary["integration_class"] == integration_class, "gene_symbol"].dropna().astype(str).unique())
+
+
+def filter_by_gene_symbols(frame: pd.DataFrame, symbols: Sequence[str], *, column: str = "gene_symbol",
+                           match_case: bool = False) -> tuple[pd.DataFrame, list[str]]:
+    """Rows of ``frame`` whose ``column`` is one of ``symbols``, and the requested symbols that matched no row.
+
+    Upper/lower case is ignored unless ``match_case`` is set; surrounding spaces are always ignored.  Nothing
+    is deduplicated or aggregated: a gene with several peaks keeps every row (I-2.1), and the input frame is
+    not modified.  Meant for looking up a gene list in the gene or edge evidence table.
+    """
+    if column not in frame.columns:
+        raise IntegrationError(f"The table has no {column} column to filter on.")
+    wanted = list(dict.fromkeys(str(symbol).strip() for symbol in symbols if str(symbol).strip()))
+    keys = frame[column].astype("string").str.strip()
+    wanted_keys = set(wanted)
+    if not match_case:
+        keys = keys.str.upper()
+        wanted_keys = {symbol.upper() for symbol in wanted}
+    mask = keys.isin(wanted_keys).fillna(False).astype(bool)
+    present = set(keys[mask].dropna())
+    missing = [symbol for symbol in wanted if (symbol if match_case else symbol.upper()) not in present]
+    return frame.loc[mask], missing
 
 
 def build_integration_summary(edges: pd.DataFrame, genes: pd.DataFrame, settings: Mapping[str, Any]) -> dict[str, Any]:

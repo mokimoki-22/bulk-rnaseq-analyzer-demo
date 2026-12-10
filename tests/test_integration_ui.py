@@ -120,3 +120,21 @@ def test_ora_export_keeps_each_same_class_execution_with_its_class_name(monkeypa
         export_history = json.loads(archive.read("Integration/ORA/history.json"))
     assert len(export_history) == 2 and all(item["integration_class"] == "concordant_activation" for item in export_history)
     assert all(item["background_size"] == 3 and item["background_definition"] for item in export_history)
+
+
+def test_evidence_table_can_be_limited_to_a_gene_list_and_downloaded():
+    app = _app()
+    app.run()
+    app.button(key="integration_run").click().run()
+    assert not app.exception
+    app.radio(key="integration_table_unit").set_value("edge").run()
+    with capture_downloads() as downloads:
+        app.text_area(key="integration_gene_filter").set_value("g1, nope").run()
+    assert not app.exception
+    tables = [frame.value for frame in app.dataframe if "integration_class" in frame.value.columns]
+    assert [table["gene_symbol"].tolist() for table in tables if len(table) == 1] == [["G1"]]
+    assert any("nope" in caption.value for caption in app.caption)             # a listed gene that is not in the table
+    csv_text = downloads["BRIM_integration_edge_evidence.csv"].decode("utf-8-sig")
+    assert "G1" in csv_text and "G2" not in csv_text and "G3" not in csv_text
+    app.text_area(key="integration_gene_filter").set_value("").run()
+    assert any(len(frame.value) == 3 for frame in app.dataframe if "integration_class" in frame.value.columns)
