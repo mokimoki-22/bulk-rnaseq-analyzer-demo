@@ -163,6 +163,8 @@ def test_export_contains_the_set_test_files_and_manifest_block_while_current(app
     block = manifest["settings"]["atac"]["gene_set_test"]
     assert block["settings"]["seed"] == 1 and block["settings"]["n_permutations"] == 1000
     assert block["inputs_digest"] == summary["inputs_digest"] and block["gene_set_source"]["kind"] == "pasted_list"
+    assert "Background" in block["background_definition"] and block["multiple_testing"]["scope"] == "sets tested in this run"
+    assert block["multiple_testing"]["p_value_floor"] == pytest.approx(1 / 1001)
 
 
 def test_resetting_the_atac_results_clears_the_set_test(app):
@@ -218,3 +220,94 @@ def test_the_p_value_check_is_exported_with_the_atac_results(big_app):
         check = json.loads(archive.read("ATAC/pvalue_check.json"))
     assert check["status"] == "skewed_toward_one" and check["n_with_pvalue"] == 1_200
     assert sum(check["bin_counts"]) == 1_200
+
+
+# --- audit follow-ups: what the result says it was run with, and why "nothing significant" can be the floor -----------------
+
+def test_the_result_says_what_it_was_run_with(app):
+    _run_custom_list(app, PLANTED)
+    caption = next(c.value for c in app.caption if c.value.startswith("Run with:"))
+    assert "Planted" in caption and "1,000 random sets" in caption and "seed 1" in caption and "at least 3 genes" in caption
+    assert "trend removed" in caption and "all distances" in caption
+    assert any("different gene-set list" in c.value for c in app.caption)               # the scope of padj
+
+
+def _gmt_uploader(monkeypatch, gmt_text):
+    current = st.file_uploader
+
+    def upload(label, *args, **kwargs):
+        if label in {"Gene-set file (GMT)", "遺伝子セットファイル（GMT）"}:
+            return _uploaded(gmt_text, "sets.gmt")
+        return current(label, *args, **kwargs)
+
+    monkeypatch.setattr(st, "file_uploader", upload)
+
+
+def _run_gmt(app, permutations=1000):
+    app.radio(key="atac_set_source").set_value("gmt").run()
+    app.selectbox(key="atac_set_permutations").set_value(permutations)
+    app.run()
+    app.button(key="atac_set_run").click().run()
+    assert not app.exception
+
+
+def test_a_single_set_gets_no_floor_message_because_its_padj_equals_its_p(app):
+    _run_custom_list(app, PLANTED)
+    assert not any("smallest possible p-value" in e.value for e in list(app.info) + list(app.warning))
+
+
+def test_many_sets_get_an_info_with_the_real_number_of_sets_needed_at_the_floor(app, monkeypatch):
+    # 60 sets at 1,000 random sets: floor 1/1001, so floor(60 / 1001 / 0.05) + 1 = 2 sets must sit at the floor
+    gmt = "\n".join(f"set{i}\tna\t" + "\t".join(f"GENE{(i * 7 + j) % 380:03d}" for j in range(12)) for i in range(60))
+    _gmt_uploader(monkeypatch, gmt)
+    _run_gmt(app)
+    assert app.session_state["atac_set_test"]["result"].summary["counts"]["sets_tested"] == 60
+    texts = [e.value for e in app.info if "smallest possible p-value" in e.value]
+    assert len(texts) == 1 and "2 sets at that floor are needed" in texts[0] and "just above the floor" in texts[0]
+    assert not any("smallest possible p-value" in e.value for e in app.warning)           # a statement of fact, not an alarm
+
+
+def test_a_hostile_set_name_in_a_gmt_error_cannot_become_an_image_or_a_link(app, monkeypatch):
+    from brim_safe_text import md_text
+
+    hostile = "![x](https://evil.invalid/p.png) [click](https://evil.invalid)"
+    _gmt_uploader(monkeypatch, f"{hostile}\tna\tGENE000\tGENE001\n{hostile}\tna\tGENE002\tGENE003\n")
+    app.radio(key="atac_set_source").set_value("gmt").run()               # the file is read when it is chosen: the Run button stays off
+    assert not app.exception
+    shown = " ".join(error.value for error in app.error)
+    assert "appears twice" in shown and md_text(hostile) in shown and hostile not in shown
+    assert app.session_state["atac_set_test"] is None
+
+
+def test_set_names_are_escaped_in_the_picture(monkeypatch):
+    import Bulk_RNAseq_Analyzer as module
+
+    hostile = "<a href=x>click</a> & <img src=x>"
+    table = pd.DataFrame({
+        "set_name": [hostile, "ordinary"], "status": ["tested", "tested"], "padj_sets": [0.1, 0.2], "empirical_p": [0.1, 0.2],
+        "null_mean_log2FC": [0.0, 0.0], "null_low_log2FC": [-0.1, -0.1], "null_high_log2FC": [0.1, 0.1],
+        "mean_log2FC": [0.5, 0.1]})
+    drawn = []
+    monkeypatch.setattr(module.st, "plotly_chart", lambda figure, **kwargs: drawn.append(figure))
+    module._render_atac_set_test_plot(table, "en")
+    labels = [label for trace in drawn[0].data for label in trace.y]
+    assert labels and not any("<a" in label or "<img" in label for label in labels)
+    assert any("&lt;a href=x&gt;click&lt;/a&gt; &amp; &lt;img" in label for label in labels) and "ordinary" in labels
+
+
+def test_group_names_in_the_fold_change_line_are_escaped(app):
+    from brim_safe_text import md_text
+
+    hostile_test, hostile_reference = "![x](https://evil.invalid/a.png)", "[click](https://evil.invalid)"
+    _run_custom_list(app, PLANTED)
+    app.session_state["atac_contrast"] = {"test": hostile_test, "reference": hostile_reference}
+    app.run()
+    line = next(c.value for c in app.caption if c.value.startswith("Fold change ="))
+    assert md_text(hostile_test) in line and md_text(hostile_reference) in line
+    assert hostile_test not in line and hostile_reference not in line
+
+
+def test_the_english_intro_does_not_claim_that_no_single_peak_can_be_significant(app):
+    _run_custom_list(app, PLANTED)
+    intro = next(c.value for c in app.caption if c.value.startswith("With few replicates"))
+    assert "often do not reach significance" in intro and "no single peak" not in intro

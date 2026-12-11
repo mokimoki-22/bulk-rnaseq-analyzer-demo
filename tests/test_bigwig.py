@@ -289,17 +289,17 @@ def _samples(tmp_path, totals=(1.0, 2.0)):
 def test_total_signal_scaling_equalises_the_genome_wide_sums_and_none_leaves_the_signal(tmp_path):
     paths = _samples(tmp_path)
     with BigWigFile(paths[0]) as low, BigWigFile(paths[1]) as high:
-        samples = [bw.TrackSample("ctrl", "Control", low), bw.TrackSample("iso", "Treatment", high)]
+        samples = [bw.TrackSample("ctrl", "Control", low), bw.TrackSample("treated", "Treatment", high)]
         scaled = bw.read_locus_tracks(samples, "chr1", 0, 400, bin_size=100)
         plain = bw.read_locus_tracks(samples, "chr1", 0, 400, bin_size=100, normalization="none")
         info = scaled.samples.set_index("sample")
         mean_total = np.mean([low.summary.sum_data, high.summary.sum_data])
         assert info.loc["ctrl", "scale_factor"] == pytest.approx(mean_total / low.summary.sum_data)
-        assert info.loc["iso", "scale_factor"] == pytest.approx(mean_total / high.summary.sum_data)
+        assert info.loc["treated", "scale_factor"] == pytest.approx(mean_total / high.summary.sum_data)
         by_sample = scaled.table.pivot(index="bin_start", columns="sample", values="signal")
-        assert np.allclose(by_sample["ctrl"], by_sample["iso"])                          # the same shape once depth is equalised
+        assert np.allclose(by_sample["ctrl"], by_sample["treated"])                          # the same shape once depth is equalised
         raw = plain.table.pivot(index="bin_start", columns="sample", values="signal")
-        assert np.allclose(raw["iso"], 2 * raw["ctrl"]) and (plain.samples["scale_factor"] == 1.0).all()
+        assert np.allclose(raw["treated"], 2 * raw["ctrl"]) and (plain.samples["scale_factor"] == 1.0).all()
         assert np.allclose(scaled.table["signal_raw"], plain.table["signal"])            # raw signal is kept next to the scaled one
         assert scaled.y_max == pytest.approx(scaled.table["signal"].max()) and list(scaled.table["bin_start"].unique()) == [0, 100, 200, 300]
 
@@ -352,3 +352,247 @@ def test_module_is_streamlit_free_and_makes_no_network_calls():
     source = inspect.getsource(bw)
     assert "streamlit" not in source and "session_state" not in source
     assert not any(word in source for word in ("requests", "urllib", "socket", "http."))
+
+
+# --- audit follow-ups: input that is only text, work limits, overlapping entries, guards that nothing exercised -------------
+
+@pytest.mark.parametrize("bad", ["chr1:,-5", "chr1:1-,", "chr1:1,,,-2", "chr1:1,00-5", "chr1:1,2,3-9", "chr1:-", "chr1:1--2"])
+def test_region_text_with_misplaced_commas_is_refused_with_the_normal_message(bad):
+    with pytest.raises(BigWigError, match="chromosome:start-end"):
+        bw.parse_region(bad)
+
+
+def test_region_text_accepts_plain_and_comma_grouped_numbers_and_the_en_dash():
+    assert bw.parse_region("chr1:1000000-1050000")["end"] == 1_050_000
+    assert bw.parse_region("chr1:1,000,000-1,050,000")["start"] == 999_999
+    assert bw.parse_region("chr1:5–10")["end"] == 10
+
+
+def test_an_index_with_repeated_entries_for_one_block_does_not_repeat_the_work(tmp_path):
+    path = _file(tmp_path, items_per_block=1)
+    data = bytearray(path.read_bytes())
+    index_offset = struct.unpack("<Q", bytes(data[24:32]))[0]
+    leaf = index_offset + 48 + 4
+    entries = [bytes(data[leaf + 32 * i:leaf + 32 * (i + 1)]) for i in range(5)]
+    data[leaf + 32:leaf + 64] = entries[0]                         # entry 1 now points at the same block as entry 0
+    data[leaf + 64:leaf + 96] = entries[0]
+    path.write_bytes(bytes(data))
+    with BigWigFile(path) as reader:
+        blocks = reader._blocks(0, 0, 5_000)
+        assert len(blocks) == len(set(blocks)) == 2                 # four entries touch chr1, but only two distinct blocks
+
+
+def test_one_request_cannot_unpack_more_than_its_budget(tmp_path, monkeypatch):
+    path = _file(tmp_path, items_per_block=1)
+    with BigWigFile(path) as reader:
+        with pytest.raises(BigWigError, match="more data than is allowed"):
+            reader.read("chr1", 0, 5_000, budget=bw.ReadBudget(40))
+        assert reader.read("chr1", 0, 5_000, budget=bw.ReadBudget(10_000))[1].any()
+    original = bw.ReadBudget
+    monkeypatch.setattr(bw, "ReadBudget", lambda: original(60))     # shared by all files of one request
+    with BigWigFile(path) as first, BigWigFile(_file(tmp_path, "b.bw", items_per_block=1)) as second:
+        samples = [bw.TrackSample("a", "Control", first), bw.TrackSample("b", "Treatment", second)]
+        with pytest.raises(BigWigError, match="more data than is allowed"):
+            bw.read_locus_tracks(samples, "chr1", 0, 1_200, bin_size=100, normalization="none")
+
+
+@pytest.mark.parametrize("intervals", [[(0, 100, 1.0), (50, 150, 2.0)], [(100, 200, 1.0), (0, 50, 2.0)]])
+def test_overlapping_or_unsorted_entries_are_refused(tmp_path, intervals):
+    path = _file(tmp_path, intervals={"chr1": intervals, "chr2": []})
+    with BigWigFile(path) as reader, pytest.raises(BigWigError, match="overlap or are out of order"):
+        reader.read("chr1", 0, 300)
+
+
+def test_too_many_files_for_one_picture_are_refused(tmp_path):
+    with BigWigFile(_file(tmp_path)) as reader:
+        samples = [bw.TrackSample(f"s{i}", "Control", reader) for i in range(bw.MAX_TRACK_SAMPLES + 1)]
+        with pytest.raises(BigWigError, match="at most 24"):
+            bw.read_locus_tracks(samples, "chr1", 0, 1_000, normalization="none")
+        assert len(bw.read_locus_tracks(samples[:-1], "chr1", 0, 1_000, normalization="none").samples) == bw.MAX_TRACK_SAMPLES
+
+
+def test_the_gene_window_message_blames_the_padding_when_the_padding_is_the_cause():
+    edges = pd.DataFrame({"peak_id": ["p1", "p2"], "chrom": ["chr1", "chr1"], "start": [1_000_000, 3_500_000], "end": [1_000_200, 3_500_200],
+                          "gene_symbol": ["G", "G"]})
+    with pytest.raises(BigWigError, match="Use a region"):         # the peaks alone are 2.5 Mb apart
+        bw.locus_for_gene(edges, "G", padding=0)
+    near = edges.assign(start=[1_000_000, 2_400_000], end=[1_000_200, 2_400_200])
+    assert bw.locus_for_gene(near, "G", padding=0)["end"] - 1_000_000 == 1_400_200
+    with pytest.raises(BigWigError, match="Reduce the padding"):    # the peaks fit (1.4 Mb); the padding makes it too wide
+        bw.locus_for_gene(near, "G", padding=400_000)
+
+
+def _patched(tmp_path, name, edit, **options):
+    path = _file(tmp_path, name, **options)
+    data = bytearray(path.read_bytes())
+    edit(data)
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_damaged_headers_and_trees_are_refused_by_their_own_guards(tmp_path, monkeypatch):
+    def zero_count(data):
+        struct.pack_into("<H", data, 138, 0)                        # the chromosome leaf now lists nothing
+
+    def tiny_key(data):
+        struct.pack_into("<I", data, 112, 0)                        # key size 0
+
+    def huge_key(data):
+        struct.pack_into("<I", data, 112, 5_000)                    # key size beyond the limit
+
+    def bad_index_magic(data):
+        index_offset = struct.unpack("<Q", bytes(data[24:32]))[0]
+        data[index_offset:index_offset + 4] = b"\0\0\0\0"
+
+    def chromosome_loop(data):
+        struct.pack_into("<Q", data, 144, 136)                      # first child of the chromosome root -> the root itself
+
+    for label, edit, options, message in (
+        ("empty", zero_count, {}, "lists no chromosomes"), ("key0", tiny_key, {}, "damaged chromosome table"),
+        ("keybig", huge_key, {}, "damaged chromosome table"), ("magic", bad_index_magic, {}, "damaged data index"),
+        ("loop", chromosome_loop, {"sizes": {"chr1": 5_000, "chr2": 3_000, "chr3": 100}, "intervals": {}, "chrom_block_size": 2},
+         "loops or is too large"),
+    ):
+        path = _patched(tmp_path, f"{label}.bw", edit, **options)
+        with pytest.raises(BigWigError, match=message):
+            BigWigFile(path)
+    # a window that touches more blocks than allowed, and a tree with more nodes than allowed
+    path = _file(tmp_path, "many.bw", items_per_block=1, index_block_size=2)
+    monkeypatch.setattr(bw, "_MAX_BLOCKS_PER_QUERY", 2)
+    with BigWigFile(path) as reader, pytest.raises(BigWigError, match="too many data blocks"):
+        reader.read("chr1", 0, 5_000)
+    monkeypatch.setattr(bw, "_MAX_BLOCKS_PER_QUERY", 50_000)
+    monkeypatch.setattr(bw, "_MAX_TREE_NODES", 1)
+    with BigWigFile(path) as reader, pytest.raises(BigWigError, match="loops or is too large"):
+        reader.read("chr1", 0, 5_000)
+
+
+def test_a_window_that_starts_past_the_chromosome_end_is_counted_in_full(tmp_path):
+    with BigWigFile(_file(tmp_path)) as reader:
+        sample = [bw.TrackSample("a", "Control", reader)]
+        beyond = bw.read_locus_tracks(sample, "chr2", 3_100, 3_300, bin_size=100, normalization="none").samples.iloc[0]
+        straddle = bw.read_locus_tracks(sample, "chr2", 2_900, 3_100, bin_size=100, normalization="none").samples.iloc[0]
+        inside = bw.read_locus_tracks(sample, "chr2", 0, 100, bin_size=100, normalization="none").samples.iloc[0]
+    assert (beyond["past_chromosome_end_bases"], straddle["past_chromosome_end_bases"], inside["past_chromosome_end_bases"]) == (200, 100, 0)
+
+
+# --- second audit round: bounded work on hostile files, charges for what is read, guards nothing exercised ------------------
+
+def test_region_text_with_absurdly_many_digits_is_a_normal_error_not_a_value_error():
+    for bad in ("chr1:" + "9" * 5000 + "-" + "9" * 5000, "chr1:1-" + "9" * 13, "chr1:1,000,000,000,000,000-2"):
+        with pytest.raises(BigWigError, match="chromosome:start-end"):
+            bw.parse_region(bad)
+    assert bw.parse_region("chr1:1-999999999999")["end"] == 999_999_999_999
+
+
+def test_what_is_read_and_what_is_unpacked_are_both_charged(tmp_path):
+    path = _file(tmp_path, intervals={"chr1": [(i * 10, i * 10 + 10, 1.0) for i in range(400)], "chr2": []})
+    with BigWigFile(path) as reader:
+        (offset, size), = reader._blocks(0, 0, 5_000)
+        unpacked = len(reader._block_bytes(offset, size, bw.ReadBudget()))
+        exact = size + unpacked
+        assert size < unpacked                                         # the block is compressed, so the two charges differ
+        reader.read("chr1", 0, 5_000, budget=bw.ReadBudget(exact))
+        for too_little in (exact - 1, unpacked, size):
+            with pytest.raises(BigWigError, match="more data than is allowed"):
+                reader.read("chr1", 0, 5_000, budget=bw.ReadBudget(too_little))
+
+
+def test_sections_are_counted_against_the_request(tmp_path):
+    path = _file(tmp_path, items_per_block=1, one_block=True)         # five sections in one block
+    with BigWigFile(path) as reader:
+        reader.read("chr1", 0, 5_000, budget=bw.ReadBudget(sections_left=5))
+        with pytest.raises(BigWigError, match="more data sections"):
+            reader.read("chr1", 0, 5_000, budget=bw.ReadBudget(sections_left=4))
+
+
+def test_a_block_that_holds_sections_of_several_chromosomes_paints_only_the_asked_one(tmp_path):
+    same_place = {"chr1": [(100, 200, 1.0)], "chr2": [(100, 200, 9.0)]}      # identical coordinates, different values
+    path = _file(tmp_path, intervals=same_place, one_block=True)
+    with BigWigFile(path) as reader:
+        for chrom, expected in (("chr1", 1.0), ("chr2", 9.0)):
+            values, covered = reader.read(chrom, 0, 300)
+            assert covered[100:200].all() and values[100:200].tolist() == [expected] * 100 and covered.sum() == 100
+
+
+def test_items_that_run_backwards_or_have_no_length_are_skipped_and_one_base_of_overlap_is_refused(tmp_path):
+    path = _file(tmp_path, intervals={"chr1": [(100, 50, 1.0), (150, 150, 3.0), (200, 300, 4.0)], "chr2": []})
+    with BigWigFile(path) as reader:
+        values, covered = reader.read("chr1", 0, 400)
+        assert covered.sum() == 100 and values[200:300].tolist() == [4.0] * 100
+    touching = _file(tmp_path, "touch.bw", intervals={"chr1": [(0, 100, 1.0), (100, 200, 2.0)], "chr2": []})
+    with BigWigFile(touching) as reader:
+        assert reader.read("chr1", 0, 300)[1].sum() == 200                 # neighbours that only touch are fine
+    one_base = _file(tmp_path, "one.bw", intervals={"chr1": [(0, 101, 1.0), (100, 200, 2.0)], "chr2": []})
+    with BigWigFile(one_base) as reader, pytest.raises(BigWigError, match="overlap or are out of order"):
+        reader.read("chr1", 0, 300)
+
+
+def test_a_tree_that_lists_too_many_items_is_refused_before_it_is_read(tmp_path, monkeypatch):
+    path = _file(tmp_path, items_per_block=1)                          # two chromosomes; five index entries
+    with BigWigFile(path) as reader:
+        assert reader.read("chr1", 0, 5_000)[1].any()
+    monkeypatch.setattr(bw, "_MAX_TREE_ITEMS", 4)                      # the index lists five entries
+    with BigWigFile(path) as reader, pytest.raises(BigWigError, match="damaged data index"):
+        reader.read("chr1", 0, 5_000)
+    monkeypatch.setattr(bw, "_MAX_TREE_ITEMS", 1)                      # the chromosome tree lists two chromosomes
+    with pytest.raises(BigWigError, match="damaged chromosome table"):
+        BigWigFile(path)
+
+
+def test_a_tree_node_that_claims_more_bytes_than_allowed_is_refused(tmp_path, monkeypatch):
+    path = _file(tmp_path)
+    monkeypatch.setattr(bw, "_MAX_NODE_BYTES", 8)                      # one chromosome leaf item is key size + 8 bytes
+    with pytest.raises(BigWigError, match="damaged chromosome table"):
+        BigWigFile(path)
+
+
+# --- third audit round: bounded painting, truncated blocks, infinite values -------------------------------------------------
+
+def test_many_sections_that_each_cover_the_window_are_refused_instead_of_painting_it_again_and_again(tmp_path):
+    import time
+
+    sections = {"chr1": [(0, 4_000_000, 1.0)] * 400, "chr2": []}                # 400 identical sections of one huge entry
+    path = _file(tmp_path, sizes={"chr1": 4_000_000, "chr2": 3_000}, intervals=sections, items_per_block=1, one_block=True)
+    with BigWigFile(path) as reader:
+        began = time.perf_counter()
+        with pytest.raises(BigWigError, match="overlap or are out of order"):
+            reader.read("chr1", 0, 500_000)
+        assert time.perf_counter() - began < 3.0
+
+
+def test_a_conforming_file_with_many_sections_still_paints_every_base_once(tmp_path):
+    items = [(i * 10, i * 10 + 10, float(i)) for i in range(2_000)]
+    path = _file(tmp_path, sizes={"chr1": 20_000, "chr2": 3_000}, intervals={"chr1": items, "chr2": []}, items_per_block=7, one_block=True)
+    with BigWigFile(path) as reader:
+        values, covered = reader.read("chr1", 0, 20_000)
+    assert covered.all() and values[0] == 0.0 and values[19_995] == 1_999.0 and values[10 * 123 + 4] == 123.0
+
+
+def test_a_cut_off_compressed_block_is_an_error_and_not_a_shorter_block(tmp_path):
+    path = _file(tmp_path, intervals={"chr1": [(i * 10, i * 10 + 10, 1.0) for i in range(400)], "chr2": []})
+    with BigWigFile(path) as reader:
+        (offset, size), = reader._blocks(0, 0, 5_000)
+        assert reader._block_bytes(offset, size, bw.ReadBudget())
+        for cut in (1, 4, size // 2):
+            with pytest.raises(BigWigError, match="truncated compressed"):
+                reader._block_bytes(offset, size - cut, bw.ReadBudget())
+
+
+def test_infinite_values_are_not_signal_and_an_infinite_summary_cannot_scale(tmp_path):
+    path = _file(tmp_path, intervals={"chr1": [(0, 100, float("inf")), (100, 200, 2.0), (200, 300, float("-inf"))], "chr2": []})
+    with BigWigFile(path) as reader:
+        values, covered = reader.read("chr1", 0, 300)
+        assert np.isfinite(values).all() and values[:100].sum() == 0 and not covered[:100].any() and covered[100:200].all()
+        assert not covered[200:300].any()
+        assert reader.summary is not None and not np.isfinite(reader.summary.sum_data)          # (infinity minus infinity)
+        tracks = bw.read_locus_tracks([bw.TrackSample("a", "Control", reader)], "chr1", 0, 300, bin_size=100, normalization="none")
+    assert np.isfinite(tracks.table["signal"].to_numpy()).all()
+
+
+def test_a_summary_total_of_positive_infinity_cannot_be_used_to_scale(tmp_path):
+    path = _file(tmp_path, intervals={"chr1": [(0, 100, float("inf")), (100, 200, 2.0)], "chr2": []})
+    with BigWigFile(path) as reader:
+        assert reader.summary is not None and reader.summary.sum_data == float("inf")
+        with pytest.raises(BigWigError, match="genome-wide summary"):
+            bw.read_locus_tracks([bw.TrackSample("a", "Control", reader)], "chr1", 0, 300, bin_size=100)

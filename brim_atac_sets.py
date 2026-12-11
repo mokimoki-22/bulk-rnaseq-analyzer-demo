@@ -1,6 +1,6 @@
 """Gene-set-level ATAC accessibility shift tests.
 
-With two samples per group no single peak can reach significance, so a "0 differential
+With few replicates individual peaks often do not reach significance, so a "0 differential
 peaks" result says little.  This module asks a different question: does accessibility near
 the genes of a set move together?  It does so with a permutation test on the mean peak
 log2 fold change of the set's genes, and it can first remove the intensity-dependent trend
@@ -12,7 +12,9 @@ global state (I-3.2).  See ``docs/atac_gene_set_test_design_20261210.md`` for th
 and the invariants checked.
 
 The set-level p-values are new tests on the peak fold changes.  They are never combined
-with, or presented as a continuation of, any RNA or ATAC padj (I-1.2, I-1.6).
+with, or presented as a continuation of, any RNA or ATAC padj (I-1.2, I-1.6).  They are
+computed separately from the per-peak test but from the same fold changes, so they are not
+independent evidence about the same peaks.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -34,6 +37,8 @@ DEFAULT_TREND_BINS = 50
 MIN_PEAKS_PER_TREND_BIN = 100
 MIN_TESTED_PEAKS_FOR_TREND = 2 * MIN_PEAKS_PER_TREND_BIN
 DEFAULT_MIN_GENES = 3
+MAX_ABS_LOG2FC = 1000.0              # beyond this a column is not log2 fold changes (2 ** 1024 overflows a float)
+PADJ_REFERENCE_LEVEL = 0.05          # only used to say how many sets must sit at the p-value floor; not a decision threshold
 MIN_UNIVERSE_GENES = 20
 _FLOAT_TOLERANCE = 1e-12
 
@@ -58,16 +63,80 @@ BACKGROUND_DEFINITION_JA = (
 
 
 CAVEATS = (
-    "Genes are drawn as independent units; genes that share peaks or sit in one cluster move together, "
-    "which makes the p-value optimistic.",
+    "The random sets are drawn gene by gene, as if every gene were an equally noisy, independent unit. A gene's value is the "
+    "mean of its peaks, so a gene with many peaks is less noisy than a gene with one, and genes that share peaks or sit next to "
+    "each other move together. A set made mostly of one-peak genes or of neighbouring genes can look more extreme than it is "
+    "(in simulations on synthetic data with no effect, such sets reached p < 0.05 several times more often than the nominal 5%), "
+    "and a set of many-peak genes less so. Weak, low-count peaks are noisier too, and the trend removal does not change that. "
+    "The p-value can therefore be too small or too large; by how much is not known for real data.",
+    "The statistic is a signed mean: genes that open and genes that close cancel inside it, so a set whose genes move in both "
+    "directions can show no shift. The comparison is with random sets from the same data, so a shift shared by every gene "
+    "cannot show up. A peak counts as tested here when its fold change is a finite number, whether or not its adjusted p-value "
+    "was computed; the peak-level calls (padj) can therefore differ from the peaks that enter the gene means.",
+    "When the intensity-trend removal is on, a change that follows peak intensity across the whole genome is removed together with "
+    "a depth artefact: the two cannot be told apart. The set table shows the corrected values; the uncorrected mean of each gene "
+    "is in the genes table.",
+    "The units being resampled are genes, not samples. With few replicates, an effect that belongs to one sample and follows "
+    "gene properties (for example accessibility level) can look like a shift of a whole set. The set-level p-value is computed "
+    "separately from the per-peak test but uses the same fold changes, so it is not independent evidence.",
     "Sets of equal size share one random null, so their p-values are not independent of each other.",
     "A shift in accessibility is an association; it does not show what caused it.",
 )
 CAVEATS_JA = (
-    "遺伝子は互いに独立なものとして選んでいます。peakを共有する遺伝子や、同じ領域に並ぶ遺伝子はそろって動くため、p値はやや楽観的になります。",
+    "ランダムな集合は、どの遺伝子も同じ程度にばらつく独立な単位として1つずつ選んでいます。遺伝子の値はそのpeakの平均なので、"
+    "peakが多い遺伝子はばらつきが小さく、peakが1つの遺伝子はばらつきが大きくなります。また、peakを共有する遺伝子や隣り合う遺伝子は"
+    "そろって動きます。peakが1つの遺伝子ばかりの集合や近接遺伝子の集合は、実際より極端に見えることがあります"
+    "（効果のない合成データでの試算では、そのような集合が名目5%の数倍の頻度でp < 0.05になりました）。"
+    "peakの多い遺伝子ばかりの集合では逆に出にくくなります。つまりp値は小さすぎることも大きすぎることもあり、"
+    "実データでどの程度かは分かっていません。リード数の少ない弱いpeakもばらつきが大きく、強度依存の補正はこれを変えません。",
+    "統計量は符号つきの平均です。開く遺伝子と閉じる遺伝子は平均の中で打ち消し合うため、両方向に動く遺伝子からなる集合では"
+    "シフトが見えないことがあります。比較の相手は同じデータのランダムな集合なので、すべての遺伝子に共通のシフトは検出できません。"
+    "ここでpeakが「検定済み」とは、倍率変化が有限の数であることを指し、調整p値が計算されたかどうかは問いません。"
+    "そのため、peak単位の判定（padj）と、遺伝子の平均に入るpeakは一致しないことがあります。",
+    "強度依存の補正をオンにすると、ゲノム全体でpeakの強さに沿って動く変化は、リード深度による見かけの傾きと区別できないまま、"
+    "いっしょに取り除かれます。集合の表には補正後の値を示し、補正前の遺伝子ごとの平均は遺伝子の表にあります。",
+    "並べ替えている単位は遺伝子であり、サンプルではありません。繰り返しが少ないとき、1つのサンプルに固有で遺伝子の性質"
+    "（たとえばaccessibilityの高さ）に沿った効果が、集合全体のシフトに見えることがあります。集合単位のp値はpeak単位の検定とは"
+    "別に計算しますが、同じ倍率変化を使っているので、独立した証拠ではありません。",
     "同じ大きさの集合は同じランダム集合の分布を共有するため、それらのp値は互いに独立ではありません。",
     "accessibilityの変化は関連を示すだけで、その原因を示すものではありません。",
 )
+
+COLUMN_NOTES = {
+    "n_peaks_positive / n_peaks_negative": (
+        "Per gene, how many of its tested peaks have a positive / negative log2 fold change (after the trend removal when it is "
+        "on). They count signs of all tested peaks, not significant peaks."),
+    "gene_mean_log2FC / raw_mean_log2FC": (
+        "The gene's mean over its tested peaks after the trend removal (equal to the raw mean when it is off) and before it."),
+}
+
+MULTIPLE_TESTING_NOTE = (
+    "padj is Benjamini-Hochberg corrected across the sets tested in this run only. Running again with a different gene-set list, "
+    "seed, trend setting or distance limit is further multiplicity that is not corrected."
+)
+MULTIPLE_TESTING_NOTE_JA = (
+    "padjは、この実行で検定した集合の全体だけを対象にBenjamini-Hochberg補正しています。遺伝子集合のリスト、乱数のシード、"
+    "強度依存の補正、距離の上限を変えて再実行することは、補正していない追加の多重性です。"
+)
+
+
+def p_value_floor(n_permutations: int) -> float:
+    """Smallest empirical p-value a run with ``n_permutations`` random sets can give, ``1 / (n + 1)``."""
+    return 1.0 / (int(n_permutations) + 1)
+
+
+def sets_needed_at_floor(n_sets_tested: int, n_permutations: int, alpha: float = PADJ_REFERENCE_LEVEL) -> int:
+    """Sets at the p-value floor that suffice for a Benjamini-Hochberg padj below ``alpha`` when no other set is significant.
+
+    With ``m`` tested sets and floor ``p0``, ``k`` sets at the floor and every other set at 1 give padj ``p0 * m / k``, so
+    ``k`` must exceed ``p0 * m / alpha``.  This is the count to expect when only a few sets truly shift; sets with p-values
+    just above the floor can also bring a padj under ``alpha`` (it is sufficient, not necessary, for the floor itself).
+    The arithmetic is exact (a decimal ``alpha`` is read as the rational it is written as).
+    """
+    if n_sets_tested < 1 or not 0 < alpha < 1:
+        raise AtacSetTestError("Needs at least one tested set and 0 < alpha < 1.")
+    ratio = Fraction(int(n_sets_tested)) / (Fraction(int(n_permutations) + 1) * Fraction(str(alpha)))
+    return int(ratio // 1) + 1
 
 
 class AtacSetTestError(ATACError):
@@ -316,6 +385,10 @@ def run_atac_gene_set_tests(
     lfc = pd.to_numeric(dar["log2FoldChange"], errors="coerce")
     lfc_is_na = _as_bool_flags(dar["lfc_is_na"], "lfc_is_na")
     tested = ~lfc_is_na & np.isfinite(lfc)
+    if bool((lfc.where(tested).abs() > MAX_ABS_LOG2FC).any()):
+        raise AtacSetTestError(
+            f"log2FoldChange values larger than {MAX_ABS_LOG2FC:g} in absolute value are not log2 fold changes "
+            "(does the column hold raw fold changes?).")
     value = lfc.where(tested)
     trend_bins_used = None
     n_without_intensity = 0
@@ -323,6 +396,10 @@ def run_atac_gene_set_tests(
         value = remove_intensity_trend(dar, intensity_column=intensity_column, n_bins=n_trend_bins)
         trend_bins_used = int(value.attrs["trend_bins_used"])
         n_without_intensity = int((tested & value.isna()).sum())
+    if bool((value.abs() > MAX_ABS_LOG2FC).any()):
+        raise AtacSetTestError(
+            f"After the intensity-trend removal some log2 fold changes are larger than {MAX_ABS_LOG2FC:g} in absolute value; "
+            "the table does not hold plausible log2 fold changes.")
     peak_values = pd.DataFrame({"peak_id": dar["peak_id"].to_numpy(), "value": value.to_numpy(),
                                 "raw_log2FC": lfc.where(tested).to_numpy()}).dropna(subset=["value"])
 
@@ -349,6 +426,8 @@ def run_atac_gene_set_tests(
     if not match_case:
         joined["gene"] = joined["gene"].str.upper()
     n_edges_used = len(joined)
+    symbol_variants = joined.groupby("gene")["symbol_as_mapped"].agg(lambda column: "; ".join(sorted(set(column.astype(str)))))
+    n_case_collisions = 0 if match_case else int(joined.groupby("gene")["symbol_as_mapped"].nunique().gt(1).sum())
     joined = joined.drop_duplicates(["peak_id", "gene"])            # the same peak-gene pair listed twice is one edge
     n_duplicate_pairs = n_edges_used - len(joined)
     joined["is_positive"] = joined["value"] > 0
@@ -361,9 +440,6 @@ def run_atac_gene_set_tests(
         n_peaks_negative=("is_negative", "sum"),
     )
     universe_size = len(per_gene)
-    n_case_collisions = (
-        0 if match_case else int(joined.groupby("gene")["symbol_as_mapped"].nunique().gt(1).sum())
-    )
     if universe_size < MIN_UNIVERSE_GENES:
         raise AtacSetTestError(
             f"Only {universe_size} genes have a tested peak; at least {MIN_UNIVERSE_GENES} are needed "
@@ -384,6 +460,7 @@ def run_atac_gene_set_tests(
             "n_peaks": np.nan, "mean_log2FC": np.nan, "fold_change": np.nan, "null_mean_log2FC": np.nan,
             "null_low_log2FC": np.nan, "null_high_log2FC": np.nan, "shift_vs_random_log2FC": np.nan,
             "empirical_p": np.nan, "padj_sets": np.nan, "trend_corrected": bool(correct_trend),
+            "n_permutations": n_permutations, "seed": seed,
         }
         if not genes:
             row["status"] = "empty_set"
@@ -421,10 +498,8 @@ def run_atac_gene_set_tests(
         gene_detail = pd.concat(detail_frames, ignore_index=True)
         wanted = joined[joined["gene"].isin(set(gene_detail["gene"]))]
         peak_paths = wanted.groupby("gene")["peak_id"].agg(lambda column: "; ".join(sorted(column.astype(str))))
-        symbol_paths = wanted.groupby("gene")["symbol_as_mapped"].agg(
-            lambda column: "; ".join(sorted(set(column.astype(str)))))
         gene_detail["peak_ids"] = gene_detail["gene"].map(peak_paths)
-        gene_detail["symbol_as_mapped"] = gene_detail["gene"].map(symbol_paths)
+        gene_detail["symbol_as_mapped"] = gene_detail["gene"].map(symbol_variants)
         gene_detail = gene_detail[detail_columns]
     else:
         gene_detail = pd.DataFrame(columns=detail_columns)
@@ -457,10 +532,18 @@ def run_atac_gene_set_tests(
             "symbols_merged_by_case_conversion": n_case_collisions,
         },
         "set_tests_are_new_tests": (
-            "Set-level p-values are new tests on peak log2 fold changes. They are independent of ATAC and RNA padj "
+            "Set-level p-values are new tests on peak log2 fold changes. They are computed separately from ATAC and RNA padj "
             "and are never combined with them."
         ),
+        "multiple_testing": {
+            "method": "Benjamini-Hochberg", "scope": "sets tested in this run", "note": MULTIPLE_TESTING_NOTE,
+            "note_ja": MULTIPLE_TESTING_NOTE_JA, "n_sets_tested": int(testable.sum()),
+            "p_value_floor": p_value_floor(n_permutations), "padj_reference_level": PADJ_REFERENCE_LEVEL,
+            "sets_needed_at_floor_for_padj_below_reference": (
+                sets_needed_at_floor(int(testable.sum()), n_permutations) if testable.any() else None),
+        },
         "caveats": list(CAVEATS),
         "caveats_ja": list(CAVEATS_JA),
+        "column_notes": dict(COLUMN_NOTES),
     }
     return AtacSetTestResult(table=table, gene_detail=gene_detail, summary=summary)

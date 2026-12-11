@@ -134,7 +134,29 @@ def test_evidence_table_can_be_limited_to_a_gene_list_and_downloaded():
     tables = [frame.value for frame in app.dataframe if "integration_class" in frame.value.columns]
     assert [table["gene_symbol"].tolist() for table in tables if len(table) == 1] == [["G1"]]
     assert any("nope" in caption.value for caption in app.caption)             # a listed gene that is not in the table
-    csv_text = downloads["BRIM_integration_edge_evidence.csv"].decode("utf-8-sig")
+    assert "BRIM_integration_edge_evidence.csv" not in downloads            # a filtered view is not named like the full table
+    csv_text = downloads["BRIM_integration_edge_evidence_filtered.csv"].decode("utf-8-sig")
     assert "G1" in csv_text and "G2" not in csv_text and "G3" not in csv_text
-    app.text_area(key="integration_gene_filter").set_value("").run()
+    assert any("as filtered above (1 of 3 rows)" in caption.value for caption in app.caption)
+    with capture_downloads() as unfiltered:
+        app.text_area(key="integration_gene_filter").set_value("").run()
     assert any(len(frame.value) == 3 for frame in app.dataframe if "integration_class" in frame.value.columns)
+    assert "BRIM_integration_edge_evidence.csv" in unfiltered and "BRIM_integration_edge_evidence_filtered.csv" not in unfiltered
+    assert not any("as filtered above" in caption.value for caption in app.caption)
+
+
+def test_a_class_filter_alone_also_makes_the_download_a_filtered_one():
+    app = _app()
+    app.run()
+    app.button(key="integration_run").click().run()
+    assert not app.exception
+    app.radio(key="integration_table_unit").set_value("edge").run()
+    all_classes = list(app.multiselect(key="integration_class_filter").value)
+    assert len(all_classes) >= 2
+    with capture_downloads() as downloads:
+        app.multiselect(key="integration_class_filter").set_value(all_classes[:1]).run()
+    assert not app.exception
+    assert "BRIM_integration_edge_evidence.csv" not in downloads
+    csv_text = downloads["BRIM_integration_edge_evidence_filtered.csv"].decode("utf-8-sig")
+    assert csv_text.count(chr(10)) < 4                                          # header and fewer rows than the three of the full table
+    assert any("as filtered above" in caption.value for caption in app.caption)

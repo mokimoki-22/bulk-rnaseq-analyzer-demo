@@ -74,3 +74,73 @@ def test_hostile_gene_names_are_neutralised_in_the_deg_csv():
     text = archive.read("1.1_DEG_Results.csv").decode("utf-8-sig")
     assert "\n'=cmd" in text or text.splitlines()[1].startswith("\"'=cmd") or "'=cmd" in text.splitlines()[1]
     assert not any(line.startswith("=") for line in text.splitlines())
+
+
+def test_string_typed_columns_index_and_series_are_neutralised_like_object_columns():
+    """Gene-set test tables hold gene symbols as pandas string columns; a formula-looking symbol must not stay one."""
+    dtypes = ["string"]
+    try:
+        import pyarrow  # noqa: F401
+        dtypes.append(pd.StringDtype("pyarrow"))
+    except ImportError:
+        pass
+    for dtype in dtypes:
+        frame = pd.DataFrame({"gene": pd.array(["=HYPERLINK(1)", "@SUM(1+1)", "+cmd", "-2+3", "ok", None], dtype=dtype),
+                              "n": range(6)})
+        frame.index = pd.Index(["=a", "b", "c", "d", "e", "f"], dtype=dtype)
+        safe = csv_safe(frame)
+        assert safe["gene"].tolist()[:5] == ["'=HYPERLINK(1)", "'@SUM(1+1)", "'+cmd", "'-2+3", "ok"]
+        assert pd.isna(safe["gene"].iloc[5]) and safe.index[0] == "'=a"
+        assert csv_safe(frame["gene"]).tolist()[0] == "'=HYPERLINK(1)"
+        assert frame["gene"].iloc[0] == "=HYPERLINK(1)"                           # the caller's frame is not modified
+        assert csv_safe(pd.DataFrame({"n": [1, 2]})).equals(pd.DataFrame({"n": [1, 2]}))
+        assert "'=HYPERLINK(1)" in safe.to_csv(index=False)
+    assert "'=HYPERLINK(1)" not in frame.to_csv(index=False)                    # without csv_safe the formula goes out as it is
+
+
+def test_the_gene_set_gene_table_is_neutralised_end_to_end():
+    import numpy as np
+
+    import brim_atac_sets as sets
+
+    genes = [f"G{i}" for i in range(30)]
+    genes[0], genes[1], genes[2] = "=HYPERLINK(1)", "@SUM(1+1)", "+cmd"
+    peak_ids = [f"p{i}" for i in range(30)]
+    dar = pd.DataFrame({"peak_id": peak_ids, "log2FoldChange": np.linspace(-1, 1, 30), "lfc_is_na": False})
+    edges = pd.DataFrame({"peak_id": peak_ids, "gene_symbol": genes, "distance_to_tss": 0})
+    result = sets.run_atac_gene_set_tests(dar, edges, {"=evil_set": genes[:10]}, correct_trend=False, n_permutations=100, seed=1,
+                                          match_case=True)
+    csv_text = result.gene_detail.pipe(csv_safe).to_csv(index=False)
+    lines = csv_text.splitlines()
+    assert any(line.startswith("'=evil_set,'=HYPERLINK(1),") for line in lines)
+    assert not any(line.split(",")[1].startswith(("=", "@", "+")) for line in lines[1:])
+
+
+def test_index_names_series_names_multiindex_labels_and_category_cells_are_neutralised_too():
+    named = pd.DataFrame({"n": [1, 2]}, index=pd.Index(["a", "b"], name="=HYPERLINK(1)"))
+    safe = csv_safe(named)
+    assert safe.index.name == "'=HYPERLINK(1)" and named.index.name == "=HYPERLINK(1)"
+    assert safe.to_csv().splitlines()[0] == "'=HYPERLINK(1),n"
+    counts = pd.DataFrame({"s1": [1, 2]}, index=pd.Index(["g1", "g2"], name="@SUM(A1)"))
+    assert csv_safe(counts).to_csv().splitlines()[0].startswith("'@SUM(A1),")
+
+    series = pd.Series([1, 2], index=["a", "b"], name="+cmd")
+    assert csv_safe(series).name == "'+cmd" and series.name == "+cmd"
+
+    categorical = pd.DataFrame({"gene": pd.Categorical(["=x", "ok", "@y"]), "n": [1, 2, 3]})
+    assert csv_safe(categorical)["gene"].tolist() == ["'=x", "ok", "'@y"]
+    assert csv_safe(pd.Series(pd.Categorical(["=x", "ok"]), name="c")).tolist() == ["'=x", "ok"]
+
+    multi = pd.DataFrame({"n": [1, 2]}, index=pd.MultiIndex.from_tuples([("=a", "x"), ("b", "-3+4")], names=["+k", "level2"]))
+    safe_multi = csv_safe(multi)
+    assert safe_multi.index.names == ["'+k", "level2"]
+    assert safe_multi.index.tolist() == [("'=a", "x"), ("b", "'-3+4")]
+    assert multi.index.tolist()[0] == ("=a", "x")                                  # the caller's frame is not modified
+
+
+def test_ordinary_headers_and_names_are_left_exactly_as_they_were():
+    frame = pd.DataFrame({"n": [1, 2]}, index=pd.Index(["a", "b"], name="gene"))
+    safe = csv_safe(frame)
+    assert safe.equals(frame) and safe.index.name == "gene" and safe.to_csv() == frame.to_csv()
+    assert csv_safe(pd.Series([1.5], name="-")).name == "-" and csv_safe(pd.Series([1.5], name="-2.5")).name == "-2.5"
+    assert csv_safe(pd.DataFrame({"n": [1]})).index.name is None

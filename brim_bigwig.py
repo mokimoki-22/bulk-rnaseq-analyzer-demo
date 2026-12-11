@@ -6,9 +6,10 @@ on one noisy replicate, or on nothing at all.
 
 The reader is pure Python (``struct``, ``zlib``, NumPy).  It needs no ``pyBigWig``, no genome FASTA, no BAM and no
 external binary, so Windows portable distribution is unaffected (AGENTS.md I-4.2), and it makes no network call
-(I-4.1).  Only the requested window is read through the file's index, so a 400 MB file is queried in milliseconds.
-bigWig files are treated as untrusted input: every offset and size is checked against the file size, block
-decompression is capped, and the index walk cannot loop.
+(I-4.1).  Only the requested window is read through the file's index.
+bigWig files are treated as untrusted input: every offset and size is checked against the file size, and the work one
+request may do is capped (bytes read and unpacked, tree items scanned, sections painted), so a damaged or hostile
+file ends in an error instead of a hang.
 
 Streamlit-free (I-3.1).  Everything is descriptive.  Nothing here tests, rescales a p-value, or says why a signal
 differs (I-1.2, I-5.4).  The scale factors only equalise genome-wide signal totals; they are not the size factors
@@ -41,13 +42,18 @@ MAX_BINS = 20_000
 DEFAULT_BIN_SIZE = 100
 DEFAULT_PADDING = 5_000
 NORMALIZATIONS = ("total_signal", "none")
-_MAX_BLOCK_BYTES = 64 * 1024 * 1024
+_MAX_BLOCK_BYTES = 16 * 1024 * 1024      # one data block, compressed or unpacked (real blocks are a few kilobytes)
 _MAX_TREE_NODES = 2_000_000
-_MAX_BLOCKS_PER_QUERY = 200_000
-_MAX_KEY_SIZE = 4096
+_MAX_TREE_ITEMS = 1_000_000              # items listed by the tree nodes one walk may read (real files: a few hundred)
+_MAX_NODE_BYTES = 16 * 1024 * 1024       # one tree node
+_MAX_BLOCKS_PER_QUERY = 50_000
+_MAX_READ_BYTES = 256 * 1024 * 1024      # bytes one request may read and unpack, over all files
+_MAX_SECTIONS_PER_REQUEST = 200_000      # sections one request may paint, over all files
+MAX_TRACK_SAMPLES = 24
+_MAX_KEY_SIZE = 512
 
 CAVEATS = (
-    "These tracks are the signal in the delivered bigWig files, shown as the mean per bin. They are descriptive: no test is "
+    "These tracks are the signal in the bigWig files you gave, shown as the mean per bin. They are descriptive: no test is "
     "run on them, and the DAR table's statistics come from the peak counts, not from this picture.",
     "'total_signal' scaling multiplies each sample so that its genome-wide summed signal equals the mean of the plotted "
     "samples. It is not the size-factor normalization of the DAR test, and it changes with the set of samples plotted. "
@@ -57,7 +63,7 @@ CAVEATS = (
     "With few samples per group, a visible difference between two tracks is not evidence by itself.",
 )
 CAVEATS_JA = (
-    "この図は、受け取ったbigWigファイルの信号をbinごとの平均で表したものです。記述的な表示であり、検定は行いません。"
+    "この図は、指定したbigWigファイルの信号をbinごとの平均で表したものです。記述的な表示であり、検定は行いません。"
     "DAR表の統計はpeakのカウントから計算されたもので、この図からではありません。",
     "「total_signal」の補正は、各サンプルのゲノム全体の信号の合計が、描画するサンプルの平均に等しくなるように掛け算します。"
     "DAR検定のsize factorによる正規化ではなく、描画するサンプルの組み合わせによって変わります。"
@@ -83,6 +89,32 @@ class BigWigSummary:
     maximum: float
     sum_data: float
     sum_squares: float
+
+
+class ReadBudget:
+    """Bytes and sections one request may handle, shared by every file of that request.
+
+    A crafted file can make a few kilobytes expand into a lot of work, or claim large blocks that cost a read each; the
+    per-block cap alone does not stop many blocks (or many index entries) from adding up.  Both the bytes read from the
+    file and the bytes unpacked are charged, and so is every section that is painted.  (The bases painted into one window
+    are bounded separately, in ``BigWigFile.read``: a conforming file paints each base at most once.)
+    """
+
+    def __init__(self, bytes_left: int = _MAX_READ_BYTES, sections_left: int = _MAX_SECTIONS_PER_REQUEST):
+        self.bytes_left = int(bytes_left)
+        self.sections_left = int(sections_left)
+
+    def spend(self, size: int, name: str) -> None:
+        self.bytes_left -= size
+        if self.bytes_left < 0:
+            raise BigWigError(f"{name}: the requested window holds more data than is allowed in one request "
+                              f"({_MAX_READ_BYTES // (1024 * 1024)} MiB read or unpacked); use a smaller window.")
+
+    def spend_sections(self, count: int, name: str) -> None:
+        self.sections_left -= count
+        if self.sections_left < 0:
+            raise BigWigError(f"{name}: the requested window has more data sections than is allowed in one request; "
+                              "use a smaller window.")
 
 
 class BigWigFile:
@@ -171,6 +203,7 @@ class BigWigFile:
             raise BigWigError(f"{self.name} has a damaged chromosome table.")
         stack = [tree_offset + 32]
         visited: set[int] = set()
+        items_scanned = 0
         while stack:
             offset = stack.pop()
             if offset in visited or len(visited) >= _MAX_TREE_NODES:
@@ -178,6 +211,9 @@ class BigWigFile:
             visited.add(offset)
             is_leaf, _reserved_byte, count = struct.unpack(endian + "BBH", self._read_at(offset, 4))
             item_size = key_size + 8
+            items_scanned += count
+            if items_scanned > _MAX_TREE_ITEMS or count * item_size > _MAX_NODE_BYTES:
+                raise BigWigError(f"{self.name} has a damaged chromosome table (the tree loops or is too large).")
             payload = self._read_at(offset + 4, count * item_size)
             for index in range(count):
                 item = payload[index * item_size:(index + 1) * item_size]
@@ -196,6 +232,7 @@ class BigWigFile:
         blocks: list[tuple[int, int]] = []
         stack = [self._index_offset + 48]
         visited: set[int] = set()
+        items_scanned = 0
         while stack:
             offset = stack.pop()
             if offset in visited or len(visited) >= _MAX_TREE_NODES:
@@ -203,6 +240,9 @@ class BigWigFile:
             visited.add(offset)
             is_leaf, _reserved_byte, count = struct.unpack(endian + "BBH", self._read_at(offset, 4))
             item_size = 32 if is_leaf else 24
+            items_scanned += count
+            if items_scanned > _MAX_TREE_ITEMS:
+                raise BigWigError(f"{self.name} has a damaged data index (the tree loops or is too large).")
             payload = self._read_at(offset + 4, count * item_size)
             for index in range(count):
                 item = payload[index * item_size:(index + 1) * item_size]
@@ -222,12 +262,12 @@ class BigWigFile:
                         raise BigWigError(f"{self.name}: the requested window touches too many data blocks.")
                 else:
                     stack.append(int(data_offset))
-        blocks.sort()
-        return blocks
+        return sorted(set(blocks))
 
-    def _block_bytes(self, offset: int, size: int) -> bytes:
+    def _block_bytes(self, offset: int, size: int, budget: ReadBudget) -> bytes:
         if size <= 0 or size > _MAX_BLOCK_BYTES:
             raise BigWigError(f"{self.name} has a data block of an impossible size ({size} bytes).")
+        budget.spend(size, self.name)                      # the read itself costs time, whatever it unpacks to
         raw = self._read_at(offset, size)
         if not self._compressed:
             return raw
@@ -238,9 +278,11 @@ class BigWigFile:
             raise BigWigError(f"{self.name} has a damaged compressed data block ({exc}).") from exc
         if decompressor.unconsumed_tail:
             raise BigWigError(f"{self.name} has a data block that decompresses to more than {_MAX_BLOCK_BYTES} bytes.")
+        if not decompressor.eof:                               # a cut-off stream would otherwise be read as a shorter block
+            raise BigWigError(f"{self.name} has a truncated compressed data block.")
         return data
 
-    def read(self, chrom: str, start: int, end: int) -> tuple[np.ndarray, np.ndarray]:
+    def read(self, chrom: str, start: int, end: int, *, budget: ReadBudget | None = None) -> tuple[np.ndarray, np.ndarray]:
         """Per-base signal for ``[start, end)`` (0-based, half-open) and a mask of bases that have an entry.
 
         Bases without an entry are 0 in the signal and False in the mask; so are bases past the end of the chromosome.
@@ -255,16 +297,21 @@ class BigWigFile:
         values = np.zeros(end - start, dtype=np.float32)
         covered = np.zeros(end - start, dtype=bool)
         chrom_id = self._chrom_ids[chrom]
+        budget = budget or ReadBudget()
+        room = [end - start]                           # bases that may still be painted: a conforming file paints each base once
         for offset, size in self._blocks(chrom_id, start, end):
-            self._paint_block(self._block_bytes(offset, size), chrom_id, start, end, values, covered)
-        bad = np.isnan(values)
+            data = self._block_bytes(offset, size, budget)
+            if self._compressed:
+                budget.spend(len(data), self.name)
+            self._paint_block(data, chrom_id, start, end, values, covered, budget, room)
+        bad = ~np.isfinite(values)                     # NaN and infinity are not signal
         if bad.any():
             values[bad] = 0.0
             covered[bad] = False
         return values, covered
 
     def _paint_block(self, data: bytes, chrom_id: int, start: int, end: int, values: np.ndarray,
-                     covered: np.ndarray) -> None:
+                     covered: np.ndarray, budget: ReadBudget, room: list[int]) -> None:
         endian = self._endian
         position = 0
         while position < len(data):
@@ -273,6 +320,7 @@ class BigWigFile:
             section_chrom, section_start, _section_end, step, span, kind, _reserved, count = struct.unpack_from(
                 endian + "IIIIIBBH", data, position)
             position += 24
+            budget.spend_sections(1, self.name)
             item_size = {1: 12, 2: 8, 3: 4}.get(kind)
             if item_size is None:
                 raise BigWigError(f"{self.name} has an unknown data section type ({kind}).")
@@ -294,11 +342,20 @@ class BigWigFile:
                     ends = starts + span
                 starts = starts.astype(np.int64)
                 ends = np.asarray(ends).astype(np.int64)
-                for index in np.nonzero((ends > start) & (starts < end))[0]:
-                    low, high = max(int(starts[index]), start), min(int(ends[index]), end)
-                    if low < high:
-                        values[low - start:high - start] = signal[index]
-                        covered[low - start:high - start] = True
+                chosen = (ends > start) & (starts < end) & (ends > starts)
+                if chosen.any():
+                    low = np.maximum(starts[chosen], start)
+                    high = np.minimum(ends[chosen], end)
+                    if len(low) > 1 and np.any(low[1:] < high[:-1]):
+                        raise BigWigError(f"{self.name} has entries that overlap or are out of order; a bigWig file must not.")
+                    lengths = high - low
+                    room[0] -= int(lengths.sum())
+                    if room[0] < 0:                    # more bases than the window holds: sections cover the same bases again
+                        raise BigWigError(f"{self.name} has entries that overlap or are out of order; a bigWig file must not.")
+                    first_slot = np.cumsum(lengths) - lengths
+                    slots = np.arange(int(lengths.sum())) + np.repeat(low - start - first_slot, lengths)
+                    values[slots] = np.repeat(signal[chosen].astype(np.float32), lengths)
+                    covered[slots] = True
             position += count * item_size
 
 
@@ -329,7 +386,8 @@ def parse_region(text: str) -> dict[str, Any]:
 
     Returns 0-based half-open coordinates, as BRIM uses everywhere, and records the conversion (I-2.2).
     """
-    match = re.fullmatch(r"\s*([A-Za-z0-9_.\-]+)\s*:\s*([\d,]+)\s*[-–]\s*([\d,]+)\s*", str(text or ""))
+    number = r"(\d{1,12}|\d{1,3}(?:,\d{3}){1,4})"    # plain digits, or digits grouped by thousands commas (bounded)
+    match = re.fullmatch(r"\s*([A-Za-z0-9_.\-]+)\s*:\s*" + number + r"\s*[-–]\s*" + number + r"\s*", str(text or ""))
     if not match:
         raise BigWigError("Write the region as chromosome:start-end, for example chr1:1,000,000-1,050,000.")
     first, last = int(match.group(2).replace(",", "")), int(match.group(3).replace(",", ""))
@@ -360,9 +418,12 @@ def locus_for_gene(edges: pd.DataFrame, gene: str, *, padding: int = DEFAULT_PAD
     own = rows.loc[rows["chrom"] == chrom]
     low, high = int(own["start"].min()), int(own["end"].max())
     start, end = max(0, low - padding), high + padding
-    if end - start > max_span:
+    if high - low > max_span:
         raise BigWigError(f"The peaks of {str(gene).strip()!r} span {high - low:,} bases, more than the {max_span:,} that can be drawn at once. "
                           "Use a region instead.")
+    if end - start > max_span:
+        raise BigWigError(f"With the padding, the window for {str(gene).strip()!r} would be {end - start:,} bases, more than the "
+                          f"{max_span:,} that can be drawn at once. Reduce the padding.")
     return {"chrom": chrom, "start": start, "end": end, "gene": str(own["gene_symbol"].iloc[0]),
             "padding": padding, "n_peaks": int(own["peak_id"].nunique()), "peak_ids": list(own["peak_id"].astype(str).unique()),
             "n_peaks_other_chromosomes": int(len(rows) - len(own)),
@@ -448,7 +509,7 @@ class LocusTracks:
                    for row in self.samples.to_dict(orient="records")]
         return {"region": self.region, "settings": self.settings,
                 "samples": samples, "caveats": list(self.caveats),
-                "caveats_ja": list(self.caveats_ja), "unit": "mean signal per bin of the delivered bigWig values",
+                "caveats_ja": list(self.caveats_ja), "unit": "mean signal per bin of the bigWig values",
                 "statistics_run": False}
 
 
@@ -457,6 +518,8 @@ def read_locus_tracks(samples: Sequence[TrackSample], chrom: str, start: int, en
     """Signal of every sample over ``[start, end)``, averaged per bin and (optionally) scaled to equal genome-wide totals."""
     if not samples:
         raise BigWigError("Add at least one bigWig file.")
+    if len(samples) > MAX_TRACK_SAMPLES:
+        raise BigWigError(f"{len(samples)} files were given; at most {MAX_TRACK_SAMPLES} tracks can be drawn at once.")
     if normalization not in NORMALIZATIONS:
         raise BigWigError(f"normalization must be one of {', '.join(NORMALIZATIONS)}.")
     if not isinstance(bin_size, int) or isinstance(bin_size, bool) or bin_size < 1:
@@ -477,16 +540,17 @@ def read_locus_tracks(samples: Sequence[TrackSample], chrom: str, start: int, en
     if normalization == "total_signal":
         for sample in samples:
             summary = sample.bigwig.summary
-            if summary is None or not summary.sum_data > 0:
+            if summary is None or not (np.isfinite(summary.sum_data) and summary.sum_data > 0):
                 raise BigWigError(f"{sample.name} has no usable genome-wide summary, so 'total_signal' cannot be used; choose 'none'.")
             sums[sample.name] = summary.sum_data
         reference_total = float(np.mean(list(sums.values())))
     pieces = []
     rows = []
+    budget = ReadBudget()
     for sample in samples:
         resolved = resolve_chromosome(sample.bigwig, chrom)
         size = sample.bigwig.chroms[resolved]
-        values, covered = sample.bigwig.read(resolved, start, end)
+        values, covered = sample.bigwig.read(resolved, start, end, budget=budget)
         scale = reference_total / sums[sample.name] if normalization == "total_signal" else 1.0
         raw = bin_mean(values, bin_size)
         edges_low = start + np.arange(n_bins, dtype=np.int64) * bin_size

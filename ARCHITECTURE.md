@@ -24,6 +24,8 @@
 │ brim_atac.py           （Phase 1）           │
 │ brim_multiomics.py     （Phase 3）           │
 │ brim_tf_integration.py （Phase 5）           │
+│ brim_atac_sets.py / brim_atac_diagnostics.py │
+│ brim_bigwig.py        （ATAC拡張）           │
 │ brim_provenance.py     （Phase 0.5）         │
 └───────────────┬─────────────────────────────┘
                 │
@@ -62,6 +64,9 @@ brim-app/
 ├─ brim_atac.py                  # ATAC入力、検証、DAR推定、annotation
 ├─ brim_multiomics.py            # RNA–ATAC統合、分類、要約
 ├─ brim_tf_integration.py        # TF候補推定（Level 2）
+├─ brim_atac_sets.py             # ATAC遺伝子セット検定（並べ替え、Streamlit非依存）
+├─ brim_atac_diagnostics.py      # p値の分布の点検（Streamlit非依存）
+├─ brim_bigwig.py                # 純Pythonのbigwig読み取りとlocusトラック（Streamlit非依存、追加依存なし）
 ├─ brim_motif_import.py          # 外部ツールのmotif結果の取り込み（Level 3、Phase 6）
 ├─ validation/nearest_gene_comparator.py # Phase 7 P7.1 検証専用・入出力なしのnearest比較
 ├─ validation/phase7_protocol.py   # Phase 7 P7.3 事前protocolのオフライン検証

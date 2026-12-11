@@ -116,3 +116,38 @@ def test_histogram_frame_and_streamlit_free_module():
     assert frame["count"].sum() == 4_000 and frame["expected_if_uniform"].iloc[0] == pytest.approx(400)
     source = inspect.getsource(diagnostics)
     assert "streamlit" not in source and "session_state" not in source
+
+
+# --- audit follow-ups: the rule is one-sided, strict at 0.5, and its thresholds are arguments -----------------------------
+
+def test_the_binomial_part_of_the_rule_is_one_sided():
+    # 423 of 1000 below 0.5: one-sided p = 6.3e-7 (flagged); a two-sided p would be 1.25e-6 and miss it.
+    p = np.array([0.25] * 423 + [0.75] * 577)
+    check = pvalue_distribution(_table(p))
+    assert check["binomial_p_below_half"] == pytest.approx(6.2546e-7, rel=1e-3)
+    assert check["share_below_0_5"] == pytest.approx(0.423) and check["skewed_toward_one"] is True
+
+
+def test_a_p_value_of_exactly_one_half_is_not_counted_as_below_half():
+    p = np.concatenate([np.full(600, 0.5), np.linspace(0.51, 0.99, 600)])
+    check = pvalue_distribution(_table(p))
+    assert check["share_below_0_5"] == 0.0 and check["skewed_toward_one"] is True
+
+
+def test_the_skew_thresholds_are_keyword_arguments_and_recorded():
+    p = np.random.default_rng(9).uniform(size=5_000) ** 0.944             # about 48% below 0.5
+    default = pvalue_distribution(_table(p))
+    assert default["settings"]["skew_share_below_half"] == diagnostics.SKEW_SHARE_BELOW_HALF
+    strict = pvalue_distribution(_table(p), skew_share_below_half=0.5, skew_binomial_p=0.5)
+    assert strict["settings"]["skew_share_below_half"] == 0.5 and strict["settings"]["skew_binomial_p"] == 0.5
+    assert strict["skewed_toward_one"] is True and default["skewed_toward_one"] is False
+    for bad in ({"skew_share_below_half": 0.0}, {"skew_share_below_half": 0.6}, {"skew_binomial_p": 1.0}, {"skew_binomial_p": 0.0}):
+        with pytest.raises(ATACDiagnosticError):
+            pvalue_distribution(_table(p), **bad)
+
+
+def test_the_skew_message_does_not_claim_a_cause_or_a_requirement_every_valid_test_meets():
+    skewed = pvalue_distribution(_table(np.sqrt(np.random.default_rng(6).uniform(size=5_000))))
+    _, english, japanese = diagnostics.describe_pvalue_check(skewed)
+    assert "cannot tell them apart" in english and "common with very few" not in english and "at least 50% are expected" not in english
+    assert "区別できません" in japanese and "可能性が高く" not in japanese

@@ -7,9 +7,18 @@
 
 ### Added
 
-- ATACタブに「遺伝子セットのaccessibility検定（探索的）」を追加。各群2サンプルのように個々のpeakが有意にならない設計で、遺伝子セット全体の近傍peakのlog2倍率変化の平均が、ランダムに選んだ同数の遺伝子セットから外れているかを並べ替え検定する（両側の経験的p値、集合間にBenjamini–Hochberg）。2群のリード深度の違いが残す強度依存の傾きを、強度の近いpeakの中央値を引いて取り除く選択肢つき（baseMeanがあるDAR表のみ）。遺伝子セットは同梱KEGG、貼り付けた遺伝子リスト、GMTファイル。背景遺伝子の定義と大きさ、除外した数、設定、入力のダイジェストを画面・`ATAC/gene_set_test_summary.json`・manifestに記録し、ATAC結果やpeak対応が変わると結果を捨てる。peak単位のpadj・RNAのpadjとは結合しない。実装は `brim_atac_sets.py`（Streamlit非依存）、設計は `docs/atac_gene_set_test_design_20261210.md`。新規ネットワーク通信・依存関係なし。**A/B監査は未実施。**
-- ATAC結果に「peak単位の検定の点検（p値の分布）」を追加。変化の無いpeakのp値は一様なので、0.5未満の割合は50%以上のはずという性質を使い、p値が1の側に偏っている（検定が厳しすぎる可能性）ときに警告する。p値は変更しない。Exportに `ATAC/pvalue_check.json`。実装は `brim_atac_diagnostics.py`。
-- ATAC結果に「bigWigファイルのシグナル表示」を追加。遺伝子（対応付けたpeakの範囲）または領域を指定し、サンプルごとのカバレッジを同じ縦軸で並べ、下にDARのpeakを描く。bigWigは純Python（struct・zlib・NumPy）で、指定した窓だけを索引経由で読む。新しい依存関係・ネットワーク通信なし。ファイルは信頼できない入力として検査（オフセット・サイズの検証、展開の上限、索引のループ検出）。記録の無い塩基は0で、窓ごとのカバー率を表示。スケール補正は既定でゲノム全体の信号合計をそろえる（DAR検定のsize factorではない）。統計は行わない。Exportに `ATAC/locus_tracks.csv`・`locus_track_peaks.csv`・`locus_tracks_summary.json`（ファイルのSHA-256つき）。
+- 統合サブタブのgene-summary quadrantを4色の四象限図に作り直した（右上=RNA増加・ATAC増加、右下=RNA増加・ATAC減少、
+  左上=RNA減少・ATAC増加、左下=RNA減少・ATAC減少）。軸はlog2のまま目盛りを倍（×1/2、×1、×2）で表示し、
+  testとreferenceの向きを軸名に示す。破線は選択中のlog2FC閾値で、両方を超える点を濃く、他を薄く描く
+  （「閾値を超えた遺伝子だけ表示」で絞り込める）。各象限に遺伝子数を表示し、ホバーにRNAとATACの倍率、RNAのpadj、
+  検定済みpeak数、代表peakを出す。象限は2つのlog2FCの符号だけで決め、p値は使わず結合せず、片方が未検定の遺伝子は
+  描かない。計算は`brim_quadrant.py`（Streamlit非依存）。RNAとATACは正規化が別なので倍率の大きさは直接比べられない。
+- 図を1ファイルのHTMLとして保存するボタンを追加（四象限図、Volcano、MA、Heatmap、Gene Plot、KEGG、GO、GSEA、TF図、
+  ATAC DAR図）。plotly.jsを内蔵するためネット接続なしでブラウザで開き、ホバーや拡大が使える。図の数値が含まれる。
+  新規ネットワーク通信なし（`brim_figure_export.py`）。
+- ATACタブに「遺伝子セットのaccessibility検定（探索的）」を追加。各群2サンプルのように個々のpeakが有意にならない設計で、遺伝子セット全体の近傍peakのlog2倍率変化の平均が、ランダムに選んだ同数の遺伝子セットから外れているかを並べ替え検定する（両側の経験的p値、集合間にBenjamini–Hochberg）。2群のリード深度の違いが残す強度依存の傾きを、強度の近いpeakの中央値を引いて取り除く選択肢つき（baseMeanがあるDAR表のみ）。遺伝子セットは同梱KEGG、貼り付けた遺伝子リスト、GMTファイル。背景遺伝子の定義と大きさ、除外した数、設定、入力のダイジェストを画面・`ATAC/gene_set_test_summary.json`・manifestに記録し、ATAC結果やpeak対応が変わると結果を捨てる。peak単位のpadj・RNAのpadjとは結合しない。実装は `brim_atac_sets.py`（Streamlit非依存）、設計は `docs/atac_gene_set_test_design_20261210.md`。新規ネットワーク通信・依存関係なし。p値は、遺伝子が交換可能なときだけ名目どおりで、peak数の違う集合や近接遺伝子の集合では小さすぎることも大きすぎることもある（注意書きと設計メモに合成試算を記録）。padjはその実行で検定した集合のみが対象で、p値の下限（回数に依存）も画面に示す。強度依存の補正は、深度による見かけの傾きと、ゲノム全体でpeakの強さに沿って動く本当の変化を区別できずに両方を取り除く（注意書きに記載）。
+- ATAC結果に「peak単位の検定の点検（p値の分布）」を追加。変化の無いpeakのp値が一様なら0.5未満の割合は半分程度以上になることを使い、p値が1の側に偏っている（検定が保守的で、本当の変化を見逃している可能性）ときに警告する。原因（分散の過大推定、低カウント、片側・閾値つきの検定など）は区別できない。p値は変更しない。Exportに `ATAC/pvalue_check.json`。実装は `brim_atac_diagnostics.py`。
+- ATAC結果に「bigWigファイルのシグナル表示」を追加。遺伝子（対応付けたpeakの範囲）または領域を指定し、サンプルごとのカバレッジを同じ縦軸で並べ、下にDARのpeakを描く。bigWigは純Python（struct・zlib・NumPy）で、描画のために読むのは指定した窓だけ（索引経由）。記録のため、ファイルごとにSHA-256を1回、全体を読んで計算する。新しい依存関係・ネットワーク通信なし。ファイルは信頼できない入力として検査（オフセット・サイズの検証、展開の上限、索引のループ検出）。記録の無い塩基は0で、窓ごとのカバー率を表示。スケール補正は既定でゲノム全体の信号合計をそろえる（DAR検定のsize factorではない）。統計は行わない。Exportに `ATAC/locus_tracks.csv`・`locus_track_peaks.csv`・`locus_tracks_summary.json`（ファイルのSHA-256つき）。
 - 統合サブタブの証拠表（遺伝子単位・edge単位）に、遺伝子リストでの絞り込み（大文字小文字を区別せず、指定した遺伝子のpeakはすべて表示）と表のダウンロードを追加。レベル1の分類・Exportの内容は変更なし。
 - TF Activityの結果に「群の差」タブを追加。DEG解析で選んだ2群について、サンプルごとの活性スコアの平均の差
   （test − reference）が大きい順に上位20件の図と全TFの表・CSVを表示する。統計検定は行わずp値は出さない。
@@ -117,6 +126,7 @@ RNA UIではgenome buildを選択しないため`settings.genome_build`も`null`
 
 ### Fixed
 
+- CSVの数式対策（`csv_safe`）が、pandasの`string`型の列と、索引名・Series名・MultiIndexのラベル・カテゴリ列も対象にした。`=`・`+`・`@`などで始まる名前があるときだけ出力が変わり、通常のファイルの出力は同じ。
 - TF活性推定で、正規化にTPMを選んでいて遺伝子長がなくlog1p(CPM)に切り替わった場合に、対数変換がもう一度かかっていたのを修正。
   log1p・CPM・VSTと、遺伝子長があるTPMの結果は変わりません。
 

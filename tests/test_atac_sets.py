@@ -346,3 +346,205 @@ def test_module_is_streamlit_free():
     import inspect
     source = inspect.getsource(sets)
     assert "streamlit" not in source and "session_state" not in source
+
+
+# --- audit follow-ups: what the p-value floor means for padj, and the wording of the limits --------------------------------
+
+def test_the_p_value_floor_and_the_sets_needed_at_it():
+    assert sets.p_value_floor(999) == pytest.approx(0.001)
+    # 303 sets: 7 at the floor are needed with 1,000 permutations, 2 with 5,000, 1 with 10,000
+    assert [sets.sets_needed_at_floor(303, n) for n in (999, 4_999, 9_999)] == [7, 2, 1]
+    assert sets.sets_needed_at_floor(20, 99) == 5                          # 0.01 * 20 / 0.05 = 4, so more than 4 sets
+    assert sets.sets_needed_at_floor(3, 99) == 1
+    with pytest.raises(AtacSetTestError):
+        sets.sets_needed_at_floor(0, 999)
+    with pytest.raises(AtacSetTestError):
+        sets.sets_needed_at_floor(5, 999, alpha=1.0)
+
+
+def test_the_floor_claim_is_what_benjamini_hochberg_really_gives():
+    m, n = 303, 999
+    needed = sets.sets_needed_at_floor(m, n)
+    floor = sets.p_value_floor(n)
+    for k, expect_below in ((needed - 1, False), (needed, True)):
+        p = np.array([floor] * k + [1.0] * (m - k))
+        assert bool(sets._benjamini_hochberg(p).min() < 0.05) is expect_below
+
+
+def test_the_summary_records_the_multiple_testing_scope_and_the_floor():
+    dar, edges, genes = _world(n_genes=120)
+    summary = _run(dar, edges, {"a": genes[:10], "b": genes[10:20]}, n_permutations=199).summary
+    testing = summary["multiple_testing"]
+    assert testing["scope"] == "sets tested in this run" and testing["n_sets_tested"] == 2
+    assert testing["p_value_floor"] == pytest.approx(1 / 200) and testing["sets_needed_at_floor_for_padj_below_reference"] == 1
+    assert "different gene-set list" in testing["note"] and "多重性" in testing["note_ja"]
+    none_tested = _run(dar, edges, {"tiny": genes[:1]}, n_permutations=199).summary["multiple_testing"]
+    assert none_tested["n_sets_tested"] == 0 and none_tested["sets_needed_at_floor_for_padj_below_reference"] is None
+
+
+def test_the_caveats_name_peak_composition_and_that_the_units_are_genes():
+    joined = " ".join(sets.CAVEATS)
+    assert "mean of its peaks" in joined and "not samples" in joined and "not independent evidence" in joined
+    assert "やや楽観的" not in " ".join(sets.CAVEATS_JA) and len(sets.CAVEATS) == len(sets.CAVEATS_JA)
+
+
+# --- second audit round: exact floor arithmetic, p-value formula, ties, trend median, implausible fold changes -------------
+
+def test_the_floor_count_is_exact_at_decimal_boundaries():
+    assert sets.sets_needed_at_floor(15, 99) == 4                 # 0.01 * 15 / 0.05 is exactly 3: more than 3 sets are needed
+    assert sets.sets_needed_at_floor(20, 99) == 5 and sets.sets_needed_at_floor(19, 99) == 4
+    assert sets.sets_needed_at_floor(303, 999) == 7 and sets.sets_needed_at_floor(1, 99) == 1
+    # against exact rational arithmetic over a grid (a float evaluation gets some of these wrong)
+    from fractions import Fraction
+    for n in (99, 199, 999, 1_999, 4_999, 9_999):
+        for m in range(1, 400, 7):
+            exact = int(Fraction(m, n + 1) / Fraction(1, 20)) + 1
+            assert sets.sets_needed_at_floor(m, n) == exact
+
+
+def test_empirical_p_values_are_exactly_extreme_plus_one_over_runs_plus_one():
+    dar, edges, genes = _world(n_genes=300, noise=0.3, seed=4)
+    planted = genes[:20]
+    dar.loc[dar.peak_id.isin(edges[edges.gene_symbol.isin(planted)].peak_id), "log2FoldChange"] += 0.12
+    named = {f"set{i}": genes[i * 20:(i + 1) * 20] for i in range(10)}
+    named["planted"] = planted
+    table = _run(dar, edges, named, n_permutations=1999).table
+    scaled = table["empirical_p"] * 2000
+    assert np.allclose(scaled, scaled.round(), atol=1e-9)                       # (extreme + 1) / 2000, an integer over 2000
+    assert ((scaled > 1.5) & (scaled < 1999.5)).sum() >= 5                      # and several sets sit strictly between the ends
+
+
+def test_values_equal_to_the_null_count_as_extreme_ties_give_p_of_one():
+    dar, edges, genes = _world(n_genes=60, noise=0.0)
+    dar["log2FoldChange"] = 0.3                                                 # every gene has the same value: nothing can be extreme
+    row = _run(dar, edges, {"flat": genes[:10]}, n_permutations=199).table.iloc[0]
+    assert row["empirical_p"] == 1.0 and row["shift_vs_random_log2FC"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_the_trend_is_the_bin_median_not_the_bin_mean():
+    peaks = 200
+    dar = pd.DataFrame({"peak_id": [f"p{i}" for i in range(peaks)], "log2FoldChange": 0.0, "lfc_is_na": False,
+                        "baseMean": np.arange(1, peaks + 1, dtype=float)})
+    dar.loc[4, "log2FoldChange"] = 50.0                                         # one outlier among the 100 weakest peaks
+    corrected = remove_intensity_trend(dar, n_bins=2)
+    assert corrected.attrs["trend_bins_used"] == 2
+    assert corrected.drop(index=4).iloc[:99].eq(0.0).all() and corrected[4] == 50.0     # the median is 0; the mean would be 0.5
+
+
+def test_a_fold_change_column_that_holds_raw_ratios_is_refused_not_overflowed():
+    dar, edges, genes = _world(n_genes=60)
+    dar["log2FoldChange"] = 5_000.0
+    with pytest.raises(AtacSetTestError, match="not log2 fold changes"):
+        _run(dar, edges, {"s": genes[:10]}, n_permutations=199)
+    dar["log2FoldChange"] = 999.0                                               # large but still representable: runs, finite fold change
+    row = _run(dar, edges, {"s": genes[:10]}, n_permutations=199).table.iloc[0]
+    assert np.isfinite(row["fold_change"])
+
+
+def test_the_trend_caveat_is_shown_and_the_simulation_claim_is_not_a_number():
+    joined = " ".join(sets.CAVEATS)
+    assert "cannot be told apart" in joined and "several times" in joined and "3 to 6" not in joined
+    assert "区別できない" in " ".join(sets.CAVEATS_JA) and "3〜6" not in " ".join(sets.CAVEATS_JA)
+
+
+def test_the_calibration_limits_in_the_design_note_are_reproduced_by_a_small_simulation():
+    """Synthetic true null: random sets are calibrated, sets of one-peak genes and clusters sharing a peak are not."""
+    rng = np.random.default_rng(11)
+    n_genes = 3000
+    peaks_per_gene = 1 + rng.poisson(1.8, n_genes)
+    rows = [(f"p{i}", f"G{g}") for i, (g, k) in enumerate((g, k) for g in range(n_genes) for k in range(peaks_per_gene[g]))]
+    edges = pd.DataFrame(rows, columns=["peak_id", "gene_symbol"])
+    edges["distance_to_tss"] = 0
+    dar = pd.DataFrame({"peak_id": edges["peak_id"], "log2FoldChange": rng.normal(0, 0.4, len(edges)), "lfc_is_na": False})
+
+    def share_below_005(pool, n_sets=300):
+        chosen = {f"s{i}": [f"G{g}" for g in rng.choice(pool, 30, replace=False)] for i in range(n_sets)}
+        return float((_run(dar, edges, chosen, n_permutations=499, seed=1).table["empirical_p"] < 0.05).mean())
+
+    random_sets = share_below_005(np.arange(n_genes))
+    one_peak = share_below_005(np.where(peaks_per_gene == 1)[0])
+    assert random_sets < 0.12                                                   # about the nominal 5%
+    assert one_peak > 2 * max(random_sets, 0.05)                                # clearly more than nominal
+
+
+# --- third audit round: pin behaviours that were only implied --------------------------------------------------------------
+
+def test_trend_corrected_values_that_cannot_be_log2_fold_changes_are_refused_not_overflowed():
+    dar, edges, genes = _world(n_genes=400, noise=0.0)
+    dar["log2FoldChange"] = -400.0                                         # a strong bulk shift: the bin median removes it
+    planted = genes[:20]
+    dar.loc[dar.peak_id.isin(edges[edges.gene_symbol.isin(planted)].peak_id), "log2FoldChange"] = 700.0
+    dar["baseMean"] = np.arange(1, len(dar) + 1, dtype=float)               # planted peaks are all in the weak bins
+    with pytest.raises(AtacSetTestError, match="intensity-trend removal"):
+        _run(dar, edges, {"s": planted}, correct_trend=True, n_permutations=199)
+
+
+def test_a_symbol_written_in_two_cases_for_one_peak_is_counted_as_a_case_merge_and_both_spellings_are_kept():
+    dar, edges, genes = _world(n_genes=60)
+    extra = edges.iloc[[0]].copy()
+    extra["gene_symbol"] = genes[0].lower()                                  # the same peak, the same gene, another spelling
+    edges = pd.concat([edges, extra], ignore_index=True)
+    result = _run(dar, edges, {"s": genes[:10]}, n_permutations=199, match_case=False)
+    assert result.summary["counts"]["symbols_merged_by_case_conversion"] == 1
+    assert result.summary["counts"]["edges_duplicate_pairs_dropped"] == 1
+    spellings = result.gene_detail.set_index("gene").loc[genes[0].upper(), "symbol_as_mapped"]
+    assert genes[0] in spellings and genes[0].lower() in spellings
+    assert result.gene_detail["n_peaks"].eq(1).all()                         # one peak, not two
+
+
+def test_the_run_settings_are_columns_of_the_set_table_and_the_column_meanings_are_in_the_summary():
+    dar, edges, genes = _world(n_genes=60)
+    result = _run(dar, edges, {"s": genes[:10], "t": genes[:2]}, n_permutations=199, seed=13)
+    assert result.table["n_permutations"].eq(199).all() and result.table["seed"].eq(13).all()
+    notes = " ".join(result.summary["column_notes"].values())
+    assert "signs of all tested peaks" in notes and "after the trend removal" in notes
+
+
+def test_the_caveats_name_the_signed_mean_the_competitive_null_and_what_counts_as_a_tested_peak():
+    english, japanese = " ".join(sets.CAVEATS), " ".join(sets.CAVEATS_JA)
+    for phrase in ("signed mean", "cancel", "shared by every gene", "finite number", "low-count peaks are noisier"):
+        assert phrase in english, phrase
+    for phrase in ("符号つきの平均", "打ち消し合う", "共通のシフト", "有限の数", "弱いpeak"):
+        assert phrase in japanese, phrase
+
+
+def test_a_distance_exactly_at_the_limit_is_kept_and_one_base_further_is_dropped():
+    dar, edges, genes = _world(n_genes=60)
+    edges["distance_to_tss"] = 5_000
+    edges.loc[:4, "distance_to_tss"] = 5_001
+    edges.loc[5:9, "distance_to_tss"] = -5_000                               # the sign does not matter
+    result = _run(dar, edges, {"s": genes[10:30]}, n_permutations=199, max_abs_distance_to_tss=5_000)
+    assert result.summary["counts"]["edges_excluded_by_distance"] == 5
+    assert result.summary["background_size"] == 55
+
+
+def test_a_set_with_exactly_min_genes_is_tested_and_one_gene_less_is_not():
+    dar, edges, genes = _world(n_genes=100)
+    result = _run(dar, edges, {"at": genes[:3], "below": genes[10:12]}, n_permutations=199, min_genes=3).table.set_index("set_name")
+    assert result.loc["at", "status"] == "tested" and result.loc["below", "status"] == "too_few_genes"
+    assert np.isnan(result.loc["below", "empirical_p"])
+
+
+def test_the_digest_follows_the_intensity_and_the_distance_that_the_test_reads():
+    dar, edges, genes = _world(n_genes=60)
+    base = sets.inputs_digest(dar, edges)
+    changed_intensity = dar.copy()
+    changed_intensity.loc[3, "baseMean"] += 1.0
+    changed_distance = edges.copy()
+    changed_distance.loc[3, "distance_to_tss"] += 1
+    changed_lfc = dar.copy()
+    changed_lfc.loc[3, "log2FoldChange"] += 0.001
+    assert len({base, sets.inputs_digest(changed_intensity, edges), sets.inputs_digest(dar, changed_distance),
+                sets.inputs_digest(dar, edges), sets.inputs_digest(changed_lfc, edges)}) == 4
+    assert sets.inputs_digest(dar, edges) == base
+
+
+def test_sets_of_different_sizes_do_not_share_a_stream_but_equal_sizes_do():
+    dar, edges, genes = _world(n_genes=200, seed=2)
+    first = _run(dar, edges, {"a": genes[:10], "b": genes[20:30], "c": genes[40:55]}, n_permutations=499).table.set_index("set_name")
+    assert first.loc["a", "null_mean_log2FC"] == first.loc["b", "null_mean_log2FC"]       # equal size: one shared null
+    assert first.loc["a", "null_low_log2FC"] == first.loc["b", "null_low_log2FC"]
+    assert first.loc["a", "null_mean_log2FC"] != first.loc["c", "null_mean_log2FC"]
+    a_ten = sets._null_means(np.arange(200, dtype=float), 10, 50, seed=1)
+    assert not np.array_equal(a_ten, sets._null_means(np.arange(200, dtype=float), 10, 50, seed=2))
+    assert not np.array_equal(a_ten, sets._null_means(np.arange(200, dtype=float), 11, 50, seed=1))

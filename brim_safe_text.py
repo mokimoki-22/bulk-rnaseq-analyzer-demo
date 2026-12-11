@@ -56,32 +56,59 @@ def _neutralise_labels(values):
     return series.tolist()
 
 
+def _is_text_dtype(dtype) -> bool:
+    """Object columns and pandas string columns (``string[python]``, ``string[pyarrow]``) hold text cells."""
+    import pandas as pd
+
+    return dtype == object or pd.api.types.is_string_dtype(dtype)
+
+
+def _safe_name(name):
+    """A header label (the index name, a Series name) with a formula start neutralised."""
+    if isinstance(name, str):
+        safe = _neutralise_labels([name])
+        return safe[0] if safe is not None else name
+    return name
+
+
 def csv_safe(frame):
     """Copy of a DataFrame/Series whose text cells, index and column names cannot be read as spreadsheet formulas."""
     import pandas as pd
 
     result = frame.copy(deep=False)
     index = result.index
-    if index.dtype == object and index.nlevels == 1:
+    if _is_text_dtype(index.dtype) and index.nlevels == 1:
         safe_index = _neutralise_labels(index)
         if safe_index is not index:
             result.index = pd.Index(safe_index, name=index.name)
+    if isinstance(result.index, pd.MultiIndex):
+        levels = [pd.Index(_neutralise_labels(level)) if _is_text_dtype(level.dtype) else level for level in result.index.levels]
+        result.index = result.index.set_levels(levels)
+    if any(isinstance(name, str) for name in result.index.names):
+        result.index = result.index.set_names([_safe_name(name) for name in result.index.names])
     if isinstance(result, pd.DataFrame):
         columns = result.columns
-        if columns.dtype == object and columns.nlevels == 1:
+        if _is_text_dtype(columns.dtype) and columns.nlevels == 1:
             safe_columns = _neutralise_labels(columns)
             if safe_columns is not columns:
                 result.columns = pd.Index(safe_columns, name=columns.name)
         for position in range(result.shape[1]):
             data = result.iloc[:, position]
-            if data.dtype == object:
+            if isinstance(data.dtype, pd.CategoricalDtype):
+                data = data.astype(object)                           # the labels of a category column are text cells
+            if _is_text_dtype(data.dtype):
                 safe_values = _neutralise_labels(data)
                 if safe_values is not data:
                     result.isetitem(position, pd.Series(safe_values, index=result.index, dtype=object))
-    elif result.dtype == object:
-        safe_values = _neutralise_labels(result)
-        if safe_values is not result:
-            result = pd.Series(safe_values, index=result.index, name=result.name, dtype=object)
+    else:
+        if isinstance(result.dtype, pd.CategoricalDtype):
+            result = result.astype(object)
+        if _is_text_dtype(result.dtype):
+            safe_values = _neutralise_labels(result)
+            if safe_values is not result:
+                result = pd.Series(safe_values, index=result.index, name=result.name, dtype=object)
+        if isinstance(result.name, str):
+            result = result.rename(_safe_name(result.name))
     return result
 
 

@@ -96,7 +96,8 @@ def test_the_view_states_the_direction_and_offers_the_table(downloads):
     app.run()
 
     assert not app.exception
-    assert "Group difference" in [tab.label for tab in app.tabs]
+    labels = [tab.label for tab in app.tabs]
+    assert "Group difference" in labels and labels.index("Group difference") == labels.index("Consensus") + 1   # added last: RNA-only default tab unchanged
     assert any("mean activity in treated (n=3)" in caption.value for caption in app.caption)
     assert not any("fewer than 3 samples" in warning.value for warning in app.warning)
     lines = _text(downloads["tf_difference_collectri.csv"]).splitlines()

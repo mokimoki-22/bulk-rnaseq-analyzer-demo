@@ -169,3 +169,130 @@ def test_removing_the_files_removes_the_picture_and_its_export(app, tmp_path):
     with zipfile.ZipFile(io.BytesIO(downloads["results.zip"])) as archive:
         assert not any(name.startswith("ATAC/locus_track") for name in archive.namelist())
         assert "locus_tracks" not in json.loads(archive.read("Provenance/manifest.json"))["settings"]["atac"]
+
+
+# --- audit follow-ups: text typed or read from files must never stop the page or inject markup ------------------------------
+
+@pytest.mark.parametrize("bad", ["chr1:,-5", "chr1:1-,", "chr1:1,,,-2", "chr1:-"])
+def test_misplaced_commas_in_a_region_give_a_message_not_an_exception(app, tmp_path, bad):
+    app.text_area(key="atac_bw_paths").set_value(_paths_text(_write_pair(tmp_path))).run()
+    app.radio(key="atac_bw_mode").set_value("region").run()
+    app.text_input(key="atac_bw_region").set_value(bad).run()
+    assert not app.exception
+    assert any("chromosome:start-end" in error.value for error in app.error) and app.session_state["atac_locus_tracks"] is None
+    app.text_input(key="atac_bw_region").set_value("chr1:2,901-3,500").run()      # and the page recovers by itself
+    assert not app.exception and app.session_state["atac_locus_tracks"] is not None
+
+
+def test_more_files_than_one_picture_can_hold_is_a_message_not_an_exception(app, tmp_path):
+    paths = []
+    for index in range(25):
+        paths.append(write_bigwig(tmp_path / f"s{index}.bw", SIZES, {"chr1": [(0, 5_000, 1.0)]}))
+    app.text_area(key="atac_bw_paths").set_value(_paths_text(paths)).run()
+    for box in [box for box in app.selectbox if box.key and box.key.startswith("atac_bw_group_")]:
+        box.set_value("Control")
+    app.run()
+    app.radio(key="atac_bw_mode").set_value("region").run()
+    app.text_input(key="atac_bw_region").set_value("chr1:1-2,000").run()
+    assert not app.exception
+    assert any("at most 24" in error.value for error in app.error) and app.session_state["atac_locus_tracks"] is None
+
+
+def test_chromosome_names_of_a_hostile_file_cannot_become_links_or_images(app, tmp_path):
+    hostile = "![x](https://evil.invalid/p.png) [click](https://evil.invalid)"
+    path = write_bigwig(tmp_path / "control_0.bw", {hostile: 5_000}, {hostile: [(0, 100, 1.0)]})
+    app.text_area(key="atac_bw_paths").set_value(_paths_text([path])).run()
+    app.radio(key="atac_bw_mode").set_value("region").run()
+    app.text_input(key="atac_bw_region").set_value("chr1:1-100").run()
+    assert not app.exception and app.error
+    from brim_safe_text import md_text
+    shown = " ".join(error.value for error in app.error)
+    assert md_text(hostile) in shown and hostile not in shown          # the name is still shown, but as escaped text
+
+
+def test_file_names_are_escaped_in_the_picture_and_cannot_use_the_hover_template(app, tmp_path):
+    app.text_area(key="atac_bw_paths").set_value(_paths_text(_write_pair(tmp_path))).run()
+    app.radio(key="atac_bw_mode").set_value("region").run()
+    app.text_input(key="atac_bw_region").set_value("chr1:1-2,000").run()
+    assert not app.exception
+    from Bulk_RNAseq_Analyzer import _atac_locus_figure
+    state = app.session_state["atac_locus_tracks"]
+    tracks = state["tracks"]
+    hostile = "%{x}<a href=x>t</a>"               # Windows cannot name a file like this, but the name can come from elsewhere
+    tracks.samples["sample"] = tracks.samples["sample"].replace({"control_0": hostile})
+    tracks.table["sample"] = tracks.table["sample"].replace({"control_0": hostile})
+    figure = _atac_locus_figure(tracks, state["peaks"], ["Control", "Treatment"], "en")
+    scatter = [trace for trace in figure.data if trace.fill == "tozeroy"]
+    assert len(scatter) == 2 and all(trace.hovertemplate == "%{fullData.name} (%{customdata})<br>%{x:,}<br>%{y:.3g}<extra></extra>"
+                                     for trace in scatter)
+    assert all("<a" not in (trace.name or "") for trace in scatter)
+    assert all("<a" not in (annotation.text or "") for annotation in figure.layout.annotations)
+    assert any("&lt;a href" in (trace.name or "") for trace in scatter)
+
+
+def test_a_hostile_chromosome_name_is_escaped_in_the_axis_title(app, tmp_path):
+    app.text_area(key="atac_bw_paths").set_value(_paths_text(_write_pair(tmp_path))).run()
+    app.radio(key="atac_bw_mode").set_value("region").run()
+    app.text_input(key="atac_bw_region").set_value("chr1:1-2,000").run()
+    assert not app.exception
+    from Bulk_RNAseq_Analyzer import _atac_locus_figure
+    state = app.session_state["atac_locus_tracks"]
+    tracks = state["tracks"]
+    tracks.region["chrom"] = "<img src=x onerror=alert(1)>"
+    figure = _atac_locus_figure(tracks, state["peaks"], ["Control", "Treatment"], "en")
+    titles = [axis.title.text for axis in figure.select_xaxes() if axis.title.text]
+    assert titles and all("<img" not in title for title in titles)
+    assert any("&lt;img src=x onerror=alert(1)&gt;" in title for title in titles)
+
+
+def test_a_hostile_file_name_cannot_become_an_image_or_a_link_in_the_group_choice(app, tmp_path):
+    from brim_safe_text import md_text
+
+    hostile = "![x](p.png)[click](q)"                              # characters a Windows file name may hold
+    path = write_bigwig(tmp_path / f"{hostile}.bw", SIZES, {"chr1": [(0, 2_900, 1.0)]})
+    app.text_area(key="atac_bw_paths").set_value(_paths_text([path])).run()
+    assert not app.exception
+    labels = [box.label for box in app.selectbox if box.key and box.key.startswith("atac_bw_group_")]
+    assert labels == [md_text(hostile)] and all(hostile not in label for label in labels)        # shown without ".bw", as text
+
+
+# --- third audit round: one hostile-name check for each path that carries user text ---------------------------------------
+
+def test_group_names_and_peak_ids_are_escaped_in_the_hover_data(app, tmp_path):
+    app.text_area(key="atac_bw_paths").set_value(_paths_text(_write_pair(tmp_path))).run()
+    app.radio(key="atac_bw_mode").set_value("region").run()
+    app.text_input(key="atac_bw_region").set_value("chr1:2,901-3,500").run()
+    assert not app.exception
+    from Bulk_RNAseq_Analyzer import _atac_locus_figure
+    state = app.session_state["atac_locus_tracks"]
+    tracks, peaks = state["tracks"], state["peaks"].copy()
+    hostile_group, hostile_peak = "<b onmouseover=x>g</b>", "<a href=x>p</a>"
+    tracks.table["group"] = hostile_group
+    peaks["peak_id"] = hostile_peak
+    figure = _atac_locus_figure(tracks, peaks, [hostile_group], "en")
+    lines = [trace for trace in figure.data if trace.fill == "tozeroy"]
+    assert lines and all(all("<b" not in str(item) for item in trace.customdata) for trace in lines)
+    assert any("&lt;b onmouseover=x&gt;g&lt;/b&gt;" in str(trace.customdata[0]) for trace in lines)
+    hover = [text for trace in figure.data if trace.hovertext is not None for text in trace.hovertext]
+    assert hover and all("<a" not in text for text in hover) and any("&lt;a href=x&gt;p&lt;/a&gt;" in text for text in hover)
+
+
+def test_the_caption_and_the_past_the_end_warning_escape_every_name_they_print(app, tmp_path):
+    from brim_safe_text import md_text
+
+    hostile_group = "![x](p.png)"
+    hostile_sample = "[click](q)"
+    paths = [write_bigwig(tmp_path / f"{hostile_sample}.bw", {"chr1": 1_000}, {"chr1": [(0, 500, 1.0)]}),
+             write_bigwig(tmp_path / "control_0.bw", {"chr1": 1_000}, {"chr1": [(0, 500, 1.0)]})]
+    app.session_state["atac_contrast"] = {"reference": hostile_group, "test": "Treatment"}
+    app.text_area(key="atac_bw_paths").set_value(_paths_text(paths)).run()
+    for box in [b for b in app.selectbox if b.key and b.key.startswith("atac_bw_group_")]:
+        box.set_value(hostile_group)
+    app.run()
+    app.radio(key="atac_bw_mode").set_value("region").run()
+    app.text_input(key="atac_bw_region").set_value("chr1:1-2,000").run()          # the window runs past the 1,000-base chromosome
+    assert not app.exception
+    warning = " ".join(w.value for w in app.warning if "past the end" in w.value)
+    assert md_text(hostile_sample) in warning and hostile_sample not in warning
+    caption = " ".join(c.value for c in app.caption if "grey =" in c.value)
+    assert md_text(hostile_group) in caption and hostile_group not in caption

@@ -36,7 +36,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import requests
+import brim_quadrant
 from brim_enrichment import resolve_gene_set, run_overrepresentation
+from brim_figure_export import figure_html_bytes
 from brim_tf_networks import compare_tf_activity, infer_tf_activity, load_collectri_network, load_dorothea_network
 import seaborn as sns
 # i18n
@@ -575,6 +577,20 @@ def download_button(label, data, file_name=None, mime=None, **kwargs):
     if str(file_name or "").lower().endswith(".csv") or mime == "text/csv":
         data = with_csv_bom(data)
     return st.download_button(label, data, file_name=file_name, mime=mime, **kwargs)
+
+
+def download_figure_html(figure, file_stem, key, config=None):
+    """Offer the figure as one self-contained HTML file whose hover, zoom and legend toggles work in any browser.
+
+    The bytes are built only when the button is clicked (Streamlit accepts a callable), so a rerun does not pay for
+    the roughly 5 MB plotly.js copy inside the file.  The file contains the plotted values.
+    """
+    return st.download_button(
+        ui("📥 Download interactive figure (HTML)", lang, "📥 動く図をダウンロード（HTML）"),
+        lambda: figure_html_bytes(figure, config), file_name=f"{file_stem}.html", mime="text/html", key=key,
+        help=ui("A single file that opens in a browser. Hover and zoom work. It contains the plotted values.", lang,
+                "ブラウザで開ける1つのファイルです。ホバーや拡大が使えます。図の数値が含まれます。"),
+    )
 
 
 def zip_entry_data(name, data):
@@ -1748,7 +1764,8 @@ def collect_all_results():
             files["ATAC/gene_set_test_genes.csv"] = set_test.gene_detail.pipe(csv_safe).to_csv(index=False, lineterminator="\n")
             files["ATAC/gene_set_test_summary.json"] = json.dumps(set_test.summary, indent=2, ensure_ascii=False, allow_nan=False)
             settings["atac"]["gene_set_test"] = {
-                key: set_test.summary[key] for key in ("settings", "gene_set_source", "background_size", "counts", "inputs_digest")}
+                key: set_test.summary[key] for key in ("settings", "gene_set_source", "background_size", "background_definition",
+                                                       "multiple_testing", "counts", "inputs_digest")}
         locus_state = st.session_state.get("atac_locus_tracks")
         if isinstance(locus_state, dict) and locus_state.get("tracks") is not None:
             # Only a picture whose drawn peaks still match the live DAR table is exported (I-6.2).
@@ -2264,7 +2281,7 @@ def _render_atac_descriptive_views(results, edges, lang):
 
 
 def _render_atac_pvalue_check(results, lang):
-    """p-value distribution check: a skew toward 1 means the per-peak test is too strict for these data."""
+    """p-value distribution check: a skew toward 1 means the per-peak test is more conservative than its nominal level (cause not known)."""
     if "pvalue" not in results or not results["pvalue"].notna().any():
         return
     check = brim_atac_diagnostics.pvalue_distribution(results)
@@ -2328,9 +2345,11 @@ def _atac_locus_figure(tracks, peaks, group_order, lang):
     """One filled step track per sample on a shared y axis, with the DAR peaks drawn underneath."""
     from plotly.subplots import make_subplots
     names = list(tracks.samples["sample"])
-    figure = make_subplots(rows=len(names) + 1, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+    rows_in_figure = len(names) + 1
+    figure = make_subplots(rows=rows_in_figure, cols=1, shared_xaxes=True,
+                           vertical_spacing=min(0.03, 0.5 / max(rows_in_figure - 1, 1)),
                            row_heights=[1.0] * len(names) + [0.45],
-                           subplot_titles=names + [ui("DAR peaks", lang, "DARのpeak")])
+                           subplot_titles=[html_text(name) for name in names] + [ui("DAR peaks", lang, "DARのpeak")])
     colors = {group_order[0]: "#6b7280"}
     if len(group_order) > 1:
         colors[group_order[1]] = "#e69f00"
@@ -2341,9 +2360,11 @@ def _atac_locus_figure(tracks, peaks, group_order, lang):
         group = track["group"].iloc[0]
         x = list(track["bin_start"]) + [int(track["bin_end"].iloc[-1])]
         y = list(track["signal"]) + [float(track["signal"].iloc[-1])]
+        # File names and group names come from the user's files: they go in as data (escaped), never into the template.
         figure.add_trace(go.Scatter(x=x, y=y, mode="lines", line={"shape": "hv", "width": 1, "color": colors.get(group, "#6b7280")},
-                                    fill="tozeroy", name=name, showlegend=False,
-                                    hovertemplate=name + " (" + str(group) + ")<br>%{x:,}<br>%{y:.3g}<extra></extra>"), row=row, col=1)
+                                    fill="tozeroy", name=html_text(name), showlegend=False,
+                                    customdata=[html_text(group)] * len(x),
+                                    hovertemplate="%{fullData.name} (%{customdata})<br>%{x:,}<br>%{y:.3g}<extra></extra>"), row=row, col=1)
         figure.update_yaxes(range=[0, top], showticklabels=(row == 1), row=row, col=1)
     peak_row = len(names) + 1
     fills = {"opening": "#c0392b", "closing": "#2b6cb0", "not_significant": "#b0b0b0", "not_tested": "rgba(0,0,0,0)"}
@@ -2354,29 +2375,32 @@ def _atac_locus_figure(tracks, peaks, group_order, lang):
     if len(peaks):
         lfc = pd.to_numeric(peaks["log2FoldChange"], errors="coerce")
         padj = pd.to_numeric(peaks["padj"], errors="coerce") if "padj" in peaks else pd.Series(np.nan, index=peaks.index)
-        text = [f"{pid}<br>log2FC {l:.2f}<br>padj {p:.3g}<br>{status}" if pd.notna(l) and pd.notna(p) else f"{pid}<br>{status}"
+        text = [f"{html_text(pid)}<br>log2FC {l:.2f}<br>padj {p:.3g}<br>{status}" if pd.notna(l) and pd.notna(p)
+                else f"{html_text(pid)}<br>{status}"
                 for pid, l, p, status in zip(peaks["peak_id"], lfc, padj, peaks["status"])]
         figure.add_trace(go.Scatter(x=(peaks["start"] + peaks["end"]) / 2, y=[0.5] * len(peaks), mode="markers",
                                     marker={"size": 12, "opacity": 0}, hovertext=text, hoverinfo="text", showlegend=False),
                          row=peak_row, col=1)
     figure.update_yaxes(range=[0, 1], showticklabels=False, row=peak_row, col=1)
     figure.update_xaxes(range=[region["start"], region["end"]], tickformat=",d", row=peak_row, col=1,
-                        title_text=ui("{chrom} position (bases)", lang, "{chrom} 上の位置（塩基）", chrom=region["chrom"]))
+                        title_text=ui("{chrom} position (bases)", lang, "{chrom} 上の位置（塩基）", chrom=html_text(region["chrom"])))
     figure.update_annotations(x=0, xanchor="left", font={"size": 11})
     figure.update_layout(height=140 * len(names) + 170, margin={"l": 50, "r": 10, "t": 30, "b": 40}, plot_bgcolor="white")
     return figure
 
 
 def _render_atac_signal_tracks(results, edges, lang):
-    """Signal tracks from the delivered bigWig files around a gene or a region (descriptive; no test is run)."""
+    """Signal tracks from the bigWig files you supply, around a gene or a region (descriptive; no test is run)."""
     with st.expander(ui("Signal tracks from bigWig files", lang, "bigWigファイルのシグナル表示"), expanded=False):
         st.caption(ui(
             "Draws the coverage of each sample around a gene or a region, with the DAR peaks underneath, to see whether a call "
-            "rests on a clear shift in every replicate. Files are read on this computer only; nothing is uploaded anywhere. "
-            "Only the window you ask for is read, so large files are fine.", lang,
+            "rests on a clear shift in every replicate. BRIM sends nothing to any outside service. A file given by path is read "
+            "in place: only the window you ask for is read to draw it, and each file is read once in full to record its SHA-256. "
+            "An uploaded file is first sent in full to the computer that runs BRIM, so for large files use the path box.", lang,
             "遺伝子や領域の周辺で、各サンプルのカバレッジをDARのpeakと並べて描きます。差の判定が、すべての繰り返しではっきりした"
-            "変化に基づくのかを見るためのものです。ファイルはこのコンピュータの中だけで読み込み、外部へは送りません。"
-            "指定した窓だけを読むので、大きなファイルでも使えます。"))
+            "変化に基づくのかを見るためのものです。BRIMは外部のサービスへは何も送りません。パスで指定したファイルはその場で読み、"
+            "描画のために読むのは指定した窓だけです（SHA-256を記録するため、各ファイルを1回だけ全体も読みます）。"
+            "アップロードしたファイルは、まずBRIMを動かしているコンピュータへ全体が送られるため、大きなファイルにはパス入力を使ってください。"))
         path_text = st.text_area(
             ui("bigWig file paths (one per line)", lang, "bigWigファイルのパス（1行に1つ）"), key="atac_bw_paths", height=90,
             help=ui("For large files, paste the full path here instead of uploading (Windows: Shift + right-click, Copy as path).",
@@ -2385,7 +2409,7 @@ def _render_atac_signal_tracks(results, edges, lang):
                                     type=["bw", "bigwig"], accept_multiple_files=True, key="atac_bw_upload")
         sources, problems = _bigwig_inputs(path_text, uploaded)
         for line in problems:
-            st.warning(ui("Not an existing file: {path}", lang, "存在するファイルではありません: {path}", path=line))
+            st.warning(ui("Not an existing file: {path}", lang, "存在するファイルではありません: {path}", path=md_text(line)))
         if not sources:
             st.session_state["atac_locus_tracks"] = None
             st.info(ui("Add bigWig files to draw signal tracks.", lang, "シグナルを描くには、bigWigファイルを追加してください。"))
@@ -2401,7 +2425,8 @@ def _render_atac_signal_tracks(results, edges, lang):
         chosen = []
         for index, source in enumerate(sources):
             start_at = group_names.index(known[source["name"]]) + 1 if known.get(source["name"]) in group_names else 0
-            group = st.selectbox(source["name"], [unassigned] + group_names, index=start_at, key=f"atac_bw_group_{index}_{source['name']}")
+            group = st.selectbox(md_text(source["name"]), [unassigned] + group_names, index=start_at,
+                                 key=f"atac_bw_group_{index}_{source['name']}")
             if group != unassigned:
                 chosen.append((source, group))
         if not chosen:
@@ -2450,9 +2475,9 @@ def _render_atac_signal_tracks(results, edges, lang):
                                                    normalization=normalization)
             with st.spinner(ui("Fingerprinting the files (once per file)...", lang, "ファイルの指紋を計算中（ファイルごとに1回）...")):
                 fingerprints = {source["name"]: _bigwig_sha256(source) for source, _group in chosen}
-        except brim_bigwig.BigWigError as exc:
+        except (brim_bigwig.BigWigError, OSError) as exc:
             st.session_state["atac_locus_tracks"] = None
-            st.error(str(exc))
+            st.error(md_text(exc))
             return
         finally:
             for reader in opened:
@@ -2466,7 +2491,7 @@ def _render_atac_signal_tracks(results, edges, lang):
             st.warning(ui("The window runs past the end of the chromosome in: {samples}. Check that the bigWig files and the peak table "
                           "are from the same genome build.", lang,
                           "窓が染色体の端を越えています（{samples}）。bigWigファイルとpeak表が同じゲノムビルドか確認してください。",
-                          samples=", ".join(past_end)))
+                          samples=", ".join(md_text(name) for name in past_end)))
         if (tracks.samples["covered_fraction"] == 0).all():
             st.warning(ui("None of the files has any signal entry in this window (chromosome names or genome build may not match).", lang,
                           "この窓にはどのファイルにも信号の記録がありません（染色体名かゲノムビルドが合っていない可能性があります）。"))
@@ -2478,11 +2503,15 @@ def _render_atac_signal_tracks(results, edges, lang):
             "dotted outline = not tested. Peaks drawn: {n}.", lang,
             "{chrom}:{start:,}-{end:,}（開始は0始まり、終了は含まない）。{bin}塩基ごとの平均信号。縦軸は全サンプル共通。"
             "灰色 = {first}、橙 = {second}。peak: 赤 = 有意なopening、青 = 有意なclosing、灰 = 有意でない、点線の枠 = 未検定。"
-            "描いたpeak数: {n}。", chrom=locus["chrom"], start=locus["start"], end=locus["end"], bin=int(bin_size),
-            first=group_order[0], second=group_order[1] if len(group_order) > 1 else "-", n=len(peaks)))
+            "描いたpeak数: {n}。", chrom=md_text(locus["chrom"]), start=locus["start"], end=locus["end"], bin=int(bin_size),
+            first=md_text(group_order[0]), second=md_text(group_order[1]) if len(group_order) > 1 else "-", n=len(peaks)))
         shown = tracks.samples[["sample", "group", "covered_fraction", "scale_factor", "window_max_signal"]].rename(columns={
             "covered_fraction": "covered_fraction_of_window", "window_max_signal": "window_max_after_scaling"})
         st.dataframe(shown, width="stretch", hide_index=True)
+        if mode == "gene" and locus.get("n_peaks_other_chromosomes"):
+            st.caption(ui("{n} peak(s) mapped to this gene lie on other chromosomes and are not in this window.", lang,
+                          "この遺伝子に対応付けたpeakのうち{n}個は別の染色体にあり、この窓には含まれません。",
+                          n=int(locus["n_peaks_other_chromosomes"])))
         for caveat, caveat_ja in zip(tracks.caveats, tracks.caveats_ja):
             st.caption(ui(caveat, lang, caveat_ja))
         download_button(ui("Download track values (CSV)", lang, "トラックの値をダウンロード（CSV）"),
@@ -2541,7 +2570,7 @@ def _atac_set_test_gene_sets(source, species, lang):
     try:
         gene_sets = brim_atac_sets.read_gmt_gene_sets(data)
     except brim_atac_sets.AtacSetTestError as error:
-        st.error(str(error))
+        st.error(md_text(error))
         return None, None
     return gene_sets, {"kind": "uploaded_gmt", "file_name": getattr(uploaded, "name", None), "n_sets": len(gene_sets),
                        "sha256": brim_provenance.file_checksum(data)}
@@ -2554,14 +2583,15 @@ def _render_atac_set_test_plot(table, lang):
         return
     tested = tested.iloc[::-1]
     figure = go.Figure()
+    set_labels = tested["set_name"].map(html_text)           # set names come from the user's file; plotly reads HTML in labels
     figure.add_trace(go.Scatter(
-        x=tested["null_mean_log2FC"], y=tested["set_name"], mode="markers", name=ui("random sets (95% range)", lang, "ランダムな集合（95%範囲）"),
+        x=tested["null_mean_log2FC"], y=set_labels, mode="markers", name=ui("random sets (95% range)", lang, "ランダムな集合（95%範囲）"),
         marker={"color": "#9aa0a6", "size": 6},
         error_x={"type": "data", "symmetric": False, "array": tested["null_high_log2FC"] - tested["null_mean_log2FC"],
                  "arrayminus": tested["null_mean_log2FC"] - tested["null_low_log2FC"], "color": "#9aa0a6", "thickness": 2},
     ))
     figure.add_trace(go.Scatter(
-        x=tested["mean_log2FC"], y=tested["set_name"], mode="markers", name=ui("observed set", lang, "実際の集合"),
+        x=tested["mean_log2FC"], y=set_labels, mode="markers", name=ui("observed set", lang, "実際の集合"),
         marker={"color": "#1a73e8", "size": 10},
     ))
     figure.update_layout(xaxis_title=ui("mean log2 fold change of accessibility", lang, "accessibilityのlog2倍率変化の平均"),
@@ -2580,16 +2610,44 @@ def _render_atac_set_test_result(result, lang):
                       ui("yes", lang, "あり") if settings["correct_trend"] else ui("no", lang, "なし"))
     contrast = st.session_state.get("atac_contrast")
     if isinstance(contrast, dict) and contrast.get("test") and contrast.get("reference"):
-        st.caption(ui(f"Fold change = {contrast['test']} / {contrast['reference']}.", lang,
-                      f"倍率 = {contrast['test']} / {contrast['reference']}。"))
+        st.caption(ui("Fold change = {test} / {reference}.", lang, "倍率 = {test} / {reference}。",
+                      test=md_text(contrast["test"]), reference=md_text(contrast["reference"])))
     group_sizes = (st.session_state["atac_results"].attrs.get("samples_by_condition") or {})
     if group_sizes and min(group_sizes.values()) < 3:
         st.warning(ui("Fewer than three samples in a group: treat every result here as exploratory.", lang,
                       "1群あたり3サンプル未満です。ここでの結果はすべて探索的なものとして扱ってください。"))
+    _source_record = summary.get("gene_set_source") or {}
+    st.caption(ui(
+        "Run with: gene sets = {source}; {permutations:,} random sets; seed {seed}; at least {min_genes} genes per set; "
+        "{distance}; {trend}.", lang,
+        "実行条件: 遺伝子セット = {source}、ランダム集合 {permutations:,}個、乱数の種 {seed}、1集合あたり最小{min_genes}遺伝子、"
+        "{distance}、{trend}。",
+        source=md_text(_source_record.get("library") or _source_record.get("name") or _source_record.get("file_name")
+                       or _source_record.get("kind") or "-"), permutations=settings["n_permutations"],
+        seed=settings["seed"], min_genes=settings["min_genes"],
+        distance=(ui("peaks within {d:,} bp of the TSS", lang, "TSSから{d:,}bp以内のpeak", d=settings["max_abs_distance_to_tss"])
+                  if settings["max_abs_distance_to_tss"] is not None else ui("all distances", lang, "距離の制限なし")),
+        trend=ui("trend removed", lang, "強度依存の補正あり") if settings["correct_trend"] else ui("no trend removal", lang, "強度依存の補正なし")))
     st.caption(ui(summary["background_definition"], lang, summary["background_definition_ja"]))
     st.caption(ui(summary["statistic_definition"], lang, summary["statistic_definition_ja"]))
+    _testing = summary["multiple_testing"]
+    st.caption(ui(_testing["note"], lang, _testing["note_ja"]))
+    if _testing["n_sets_tested"]:
+        _needed = _testing["sets_needed_at_floor_for_padj_below_reference"]
+        _floor_text = (
+            ui("The smallest possible p-value with {n:,} random sets is {floor:.2g}. With {m} sets tested, ", lang,
+               "ランダム集合{n:,}個で得られる最小のp値は{floor:.2g}です。検定した集合が{m}個のとき、", n=settings["n_permutations"],
+               floor=_testing["p_value_floor"], m=_testing["n_sets_tested"]))
+        if _needed > 1:
+            st.info(_floor_text + ui("if the other sets are not significant, {k} sets at that floor are needed before any padj "
+                                     "falls below 0.05 (sets just above the floor can also do it). If every padj is above 0.05, "
+                                     "more random sets may be needed before concluding that nothing is shifted.", lang,
+                                     "ほかの集合が有意でないとき、padjが0.05を下回るには、その下限に達する集合が{k}個必要です"
+                                     "（下限のすぐ上の集合でも下回ることがあります）。すべてのpadjが0.05より大きい場合は、"
+                                     "何も動いていないと結論する前にランダム集合を増やす必要があるかもしれません。", k=_needed))
     st.caption(ui(summary["set_tests_are_new_tests"], lang,
-                  "集合単位のp値は、peak倍率変化に対する新しい検定です。ATACやRNAのpadjとは独立で、これらと組み合わせることはありません。"))
+                  "集合単位のp値は、peak倍率変化に対する新しい検定です。ATACやRNAのpadjとは別に計算し、これらと組み合わせることはありません。"))
+    _corrected_suffix = ui(" (trend-corrected)", lang, "（強度補正後）") if settings["correct_trend"] else ""
     shown = table.sort_values(["padj_sets", "empirical_p", "set_name"], na_position="last").copy()
     shown["status"] = shown["status"].map({
         "tested": ui("tested", lang, "検定済み"), "too_few_genes": ui("too few genes", lang, "遺伝子数不足"),
@@ -2597,16 +2655,17 @@ def _render_atac_set_test_result(result, lang):
     display = shown.rename(columns={
         "status": ui("Status", lang, "状態"),
         "set_name": ui("Set", lang, "集合"), "n_genes_with_peaks": ui("Genes with peaks", lang, "peakのある遺伝子数"),
-        "n_peaks": ui("Peaks", lang, "peak数"), "fold_change": ui("Fold change", lang, "倍率"),
+        "n_peaks": ui("Peak-gene links", lang, "peak-遺伝子の対応数"),
+        "fold_change": ui("Fold change", lang, "倍率") + _corrected_suffix,
         "null_mean_log2FC": ui("Random-set mean (log2)", lang, "ランダム集合の平均"),
-        "mean_log2FC": ui("Mean log2 fold change", lang, "log2倍率変化の平均"),
+        "mean_log2FC": ui("Mean log2 fold change", lang, "log2倍率変化の平均") + _corrected_suffix,
         "empirical_p": ui("p (permutation)", lang, "p値（並べ替え）"),
         "padj_sets": ui("padj (across sets)", lang, "padj（集合間）"),
     })
     keep = [ui("Set", lang, "集合"), ui("Status", lang, "状態"), ui("Genes with peaks", lang, "peakのある遺伝子数"),
-            ui("Fold change", lang, "倍率"), ui("p (permutation)", lang, "p値（並べ替え）"),
-            ui("padj (across sets)", lang, "padj（集合間）"), ui("Mean log2 fold change", lang, "log2倍率変化の平均"),
-            ui("Random-set mean (log2)", lang, "ランダム集合の平均"), ui("Peaks", lang, "peak数")]
+            ui("Fold change", lang, "倍率") + _corrected_suffix, ui("p (permutation)", lang, "p値（並べ替え）"),
+            ui("padj (across sets)", lang, "padj（集合間）"), ui("Mean log2 fold change", lang, "log2倍率変化の平均") + _corrected_suffix,
+            ui("Random-set mean (log2)", lang, "ランダム集合の平均"), ui("Peak-gene links", lang, "peak-遺伝子の対応数")]
     st.dataframe(display[keep], width="stretch", hide_index=True)
     _render_atac_set_test_plot(table, lang)
     not_tested = int((table["status"] != "tested").sum())
@@ -2620,7 +2679,7 @@ def _render_atac_set_test_result(result, lang):
     tested_names = table.loc[table["status"] == "tested", "set_name"].tolist()
     if tested_names:
         with st.expander(ui("Genes and peaks behind a set", lang, "集合の遺伝子とpeak")):
-            chosen = st.selectbox(ui("Set", lang, "集合"), tested_names, key="atac_set_detail_choice")
+            chosen = st.selectbox(ui("Set", lang, "集合"), tested_names, key="atac_set_detail_choice")      # options are plain text
             st.dataframe(result.gene_detail[result.gene_detail["set_name"] == chosen], width="stretch", hide_index=True)
     download_button(ui("Download gene-set test table", lang, "集合検定の表をダウンロード"),
                     table.pipe(csv_safe).to_csv(index=False, lineterminator="\n").encode("utf-8"),
@@ -2637,10 +2696,12 @@ def _render_atac_gene_set_test(lang):
         return
     st.subheader(ui("Gene-set accessibility test (exploratory)", lang, "遺伝子セットのaccessibility検定（探索的）"))
     st.caption(ui(
-        "With few replicates no single peak reaches significance. This asks a different question: does accessibility near "
-        "all genes of a set shift together? It reports an association only and is independent of the peak-level padj.", lang,
+        "With few replicates, individual peaks often do not reach significance. This asks a different question: does accessibility near "
+        "all genes of a set shift together? It reports an association only. It is computed separately from the peak-level padj but "
+        "from the same fold changes.", lang,
         "サンプル数が少ないと、個々のpeakは有意になりにくくなります。ここでは別の問いを立てます: 遺伝子セット全体で、"
-        "近くのaccessibilityがそろって動いているか。関連を見るだけの探索的な結果で、peak単位のpadjとは独立です。"))
+        "近くのaccessibilityがそろって動いているか。関連を見るだけの探索的な結果です。peak単位のpadjとは別に計算しますが、"
+        "同じ倍率変化を使っています。"))
     has_intensity = "baseMean" in results and bool(results["baseMean"].notna().any())
     source = st.radio(
         ui("Gene-set source", lang, "遺伝子セットの入力元"), ["kegg", "custom_list", "gmt"], horizontal=True, key="atac_set_source",
@@ -2687,7 +2748,7 @@ def _render_atac_gene_set_test(lang):
                     match_case=not ignore_case, gene_set_source=source_record)}
         except brim_atac_sets.AtacSetTestError as error:
             st.session_state["atac_set_test"] = None
-            st.error(str(error))
+            st.error(md_text(error))
     stored_present = isinstance(st.session_state.get("atac_set_test"), dict)
     current = _atac_set_test_current(results, edges)
     if current is not None:
@@ -2732,6 +2793,7 @@ def _render_atac_results(lang):
         labels={"log2FoldChange": "log2 fold change", "minus_log10_padj": "-log10(padj)"},
     )
     st.plotly_chart(figure, width="stretch")
+    download_figure_html(figure, "BRIM_ATAC_DAR_plot", "atac_dar_plot_html")
     st.caption(_atac_plot_caption(results, (st.session_state.get("atac_validation_report") or {}).get("thresholds"),
                                   "DAR peak", lang))
     st.dataframe(results, width="stretch")
@@ -3959,14 +4021,44 @@ def _render_integration_ui(lang):
         "quadrant", {}
     ).get("exclusions", _integration_plot_exclusions(genes))
     if not plot_data.empty:
-        figure = px.scatter(
-            plot_data, x="rna_log2FoldChange", y="atac_log2FoldChange", color="integration_class",
-            hover_name="gene_symbol", labels={"rna_log2FoldChange": "RNA log2FC", "atac_log2FoldChange": "ATAC log2FC"},
-            title=ui("Gene-summary RNA–ATAC quadrant", lang, "gene summary RNA–ATAC quadrant"),
+        quadrant_settings = st.session_state.get("integration_settings") or {}
+        quadrant_thresholds = quadrant_settings.get("thresholds") or _integration_thresholds()
+        rna_contrast = quadrant_settings.get("rna_contrast") or {}
+        atac_contrast = quadrant_settings.get("atac_contrast") or {}
+        assigned = brim_quadrant.assign_quadrants(plot_data, quadrant_thresholds["rna_lfc"], quadrant_thresholds["atac_lfc"])
+        quadrant_labels = {
+            "x_title": ui("RNA change ({test} ÷ {reference}; log2 scale, labelled as fold)", lang,
+                          "RNAの変化（{test} ÷ {reference}、log2目盛り・倍で表示）",
+                          test=html_text(rna_contrast.get("test", "")), reference=html_text(rna_contrast.get("reference", ""))),
+            "y_title": ui("ATAC change ({test} ÷ {reference}; log2 scale, labelled as fold)", lang,
+                          "ATACの変化（{test} ÷ {reference}、log2目盛り・倍で表示）",
+                          test=html_text(atac_contrast.get("test", "")), reference=html_text(atac_contrast.get("reference", ""))),
+            "rna_up_atac_up": ui("RNA up, ATAC up", lang, "RNA増加・ATAC増加"),
+            "rna_up_atac_down": ui("RNA up, ATAC down", lang, "RNA増加・ATAC減少"),
+            "rna_down_atac_up": ui("RNA down, ATAC up", lang, "RNA減少・ATAC増加"),
+            "rna_down_atac_down": ui("RNA down, ATAC down", lang, "RNA減少・ATAC減少"),
+            "on_axis": ui("On an axis (fold change exactly 1)", lang, "軸上（変化が ×1 ちょうど）"),
+            "rna": ui("RNA", lang, "RNA"), "atac": ui("ATAC (representative peak)", lang, "ATAC（代表peak）"),
+            "rna_padj": ui("RNA padj", lang, "RNA padj"), "tested_peaks": ui("Tested peaks", lang, "検定済みpeak数"),
+            "peak": ui("Representative peak", lang, "代表peak"), "class": ui("Class", lang, "分類"),
+            "beyond": ui("past thresholds", lang, "閾値以上"),
+        }
+        only_beyond = st.checkbox(ui("Show only genes past both thresholds", lang, "両方の閾値を超えた遺伝子だけ表示"),
+                                  value=False, key="integration_quadrant_only_beyond")
+        figure = brim_quadrant.build_quadrant_figure(
+            assigned, quadrant_thresholds["rna_lfc"], quadrant_thresholds["atac_lfc"], quadrant_labels,
+            only_beyond=only_beyond,
+            title=ui("Gene-summary RNA–ATAC quadrant", lang, "遺伝子ごとのRNA–ATAC四象限図"),
         )
-        figure.add_hline(y=0, line_dash="dot")
-        figure.add_vline(x=0, line_dash="dot")
         st.plotly_chart(figure, width="stretch")
+        download_figure_html(figure, "BRIM_RNA_ATAC_quadrant", "integration_quadrant_html")
+        st.caption(ui(
+            "One point per gene: RNA against the ATAC value of its representative peak. Dashed lines mark the log2FC "
+            "thresholds (RNA ±{rl:.3g}, ATAC ±{al:.3g}); points past both are solid, the others faded. The quadrant "
+            "uses only the signs of the two fold changes, no p-value, and does not show cause and effect.", lang,
+            "1遺伝子に1点。RNAと、その遺伝子の代表peakのATACを比べています。破線はlog2FCの閾値（RNA ±{rl:.3g}、ATAC ±{al:.3g}）で、"
+            "両方を超える点は濃く、それ以外は薄く表示します。象限は2つの倍率の符号だけで決まり、p値は使わず、原因と結果は示しません。",
+            rl=quadrant_thresholds["rna_lfc"], al=quadrant_thresholds["atac_lfc"]))
     else:
         st.info(ui("No tested, mapped, non-mixed gene summaries are available for the quadrant.", lang,
                    "quadrantに表示できる検定済み・対応付け済み・非mixedのgene summaryがありません。"))
@@ -3999,11 +4091,17 @@ def _render_integration_ui(lang):
         evidence_view, genes_not_shown = brim_multiomics.filter_by_gene_symbols(evidence_view, listed_genes)
         if genes_not_shown:
             st.caption(ui("Not shown (absent from the table or hidden by the class filter): ", lang,
-                          "表示されない遺伝子（表に無い、またはclassの絞り込みで除外）: ") + ", ".join(genes_not_shown))
+                          "表示されない遺伝子（表に無い、またはclassの絞り込みで除外）: ") + ", ".join(md_text(g) for g in genes_not_shown))
     st.dataframe(evidence_view, width="stretch")
+    _evidence_filtered = bool(listed_genes) or set(selected_classes) != set(classes)
+    if _evidence_filtered:
+        st.caption(ui("The download is this table as filtered above ({shown} of {total} rows).", lang,
+                      "ダウンロードされるのは、上の絞り込み後のこの表です（{total}行中{shown}行）。",
+                      shown=len(evidence_view), total=len(source)))
     download_button(ui("Download this table", lang, "この表をダウンロード"),
                     evidence_view.pipe(csv_safe).to_csv(index=False, lineterminator="\n").encode("utf-8"),
-                    file_name=f"BRIM_integration_{table_unit}_evidence.csv", mime="text/csv", key="integration_evidence_download")
+                    file_name=f"BRIM_integration_{table_unit}_evidence{'_filtered' if _evidence_filtered else ''}.csv",
+                    mime="text/csv", key="integration_evidence_download")
     if st.session_state.get("p7_id_mode", False):
         st.info(ui("Symbol-based enrichment and TF/motif integration are unavailable for this ID input.", lang,
                    "このID入力では遺伝子シンボルを使う濃縮解析とTF・motif解析は利用できません。"))
@@ -6512,6 +6610,7 @@ The Volcano Plot displays log2FoldChange (x-axis) and statistical significance �
                     st.plotly_chart(fig_v, width="stretch", config=plotly_config)
                 img_v = get_img_bytes(fig_v, img_format, img_dpi)
                 if img_v: download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_v, f"volcano.{img_format}", key="dl_v_btn")
+                download_figure_html(fig_v, "volcano", "dl_v_html", plotly_config)
         
         with m_tab:
             sel_font, img_format, img_dpi, up_color, down_color, fig_width, fig_height, fig_font_sz = render_plot_settings("m")
@@ -6538,6 +6637,7 @@ The MA Plot shows mean expression (baseMean, x-axis, log scale) vs. log2FoldChan
             st.plotly_chart(fig_m, width="stretch", config=plotly_config)
             img_m = get_img_bytes(fig_m, img_format, img_dpi)
             if img_m: download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img_m, f"ma_plot.{img_format}", key="dl_m_btn")
+            download_figure_html(fig_m, "ma_plot", "dl_m_html", plotly_config)
 
 
 
@@ -6621,6 +6721,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                 if img_h:
                     download_button(ui("📥 Download heatmap ({format})", lang, format=img_format.upper()),
                                        img_h, f"heatmap.{img_format}", key="dl_h_btn")
+                download_figure_html(fig_h, "heatmap", "dl_h_html", plotly_config)
             else:
                 st.info("ℹ️ " + (ui("No significant DEGs found. Try decreasing 'log2FC threshold' (e.g. 0.5) or increasing 'padj threshold' (e.g. 0.1) in the sidebar and rerun.", lang, '有意なDEGが見つかりませんでした。左サイドバーの「log2FC 閾値」を小さく（例: 0.5）、「padj閾値」を大きく（例: 0.1）してから再実行してみてください。')))
 
@@ -6718,6 +6819,7 @@ Displays normalized expression of the top N significant DEGs across all samples 
                     file_name_gp = f"gene_plot_panel.{img_format}"
                     download_button(ui("📥 Download ({format})", lang, format=img_format.upper()),
                                        img_gp, file_name_gp, key="dl_gp_btn")
+                download_figure_html(fig_gp, "gene_plot_panel", "dl_gp_html", plotly_config)
 
 # TAB 4: NETWORK
 with tab_network, tab_guard():
@@ -6871,6 +6973,7 @@ with tab_network, tab_guard():
                     fig = plot_enrich_dot_plotly(df, f"Top {top_n_k} KEGG ({_direction_k_label})", plotly_template, sel_font, fig_font_sz)
                 
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
+                download_figure_html(fig, "kegg_plot", "dl_kegg_html", plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
                     download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"kegg_plot.{img_format}", key="dl_kegg_btn")
@@ -6959,6 +7062,7 @@ with tab_network, tab_guard():
                     fig = plot_enrich_dot_plotly(df, f"Top {top_n_g} GO ({_direction_g_label})", plotly_template, sel_font, fig_font_sz)
                 
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
+                download_figure_html(fig, "go_plot", "dl_go_html", plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
                     download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"go_plot.{img_format}", key="dl_go_btn")
@@ -7039,6 +7143,7 @@ ORA（過剰表現解析）とは異なり、閾値で切り捨てることな�
                     fig = plot_gsea_dot_plotly(df, f"Top {top_n_gs} GSEA Pathways (Dot)", plotly_template, sel_font, fig_font_sz)
                 
                 st.plotly_chart(fig, width="stretch", config=plotly_config)
+                download_figure_html(fig, "gsea_plot", "dl_gsea_html", plotly_config)
                 img = get_img_bytes(fig, img_format, img_dpi)
                 if isinstance(img, bytes):
                     download_button(f"{t('dl_plot', lang)} ({img_format.upper()})", img, f"gsea_plot.{img_format}", key="dl_gsea_btn")
@@ -7233,8 +7338,8 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                     st.warning(_tf_note)
                 acts_c = st.session_state["tf_collectri"]
                 acts_d = st.session_state["tf_dorothea"]
-                res_diff_tab, res_c_tab, res_d_tab, res_cons_tab = st.tabs(
-                    [ui("Group difference", lang, "群の差"), ui("CollecTRI", lang), ui("DoRothEA", lang), ui("Consensus", lang)]
+                res_c_tab, res_d_tab, res_cons_tab, res_diff_tab = st.tabs(
+                    [ui("CollecTRI", lang), ui("DoRothEA", lang), ui("Consensus", lang), ui("Group difference", lang, "群の差")]
                 )
 
                 with res_diff_tab:
@@ -7287,6 +7392,7 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                                     font=dict(family=sel_font, size=fig_font_sz), width=fig_width, height=max(fig_height, 500),
                                 )
                                 st.plotly_chart(fig_diff, width="stretch", config=plotly_config)
+                                download_figure_html(fig_diff, "tf_difference", "dl_tf_diff_html", plotly_config)
                                 img_diff = get_img_bytes(fig_diff, img_format, img_dpi)
                                 if isinstance(img_diff, bytes):
                                     download_button(ui("Download plot", lang), img_diff, f"tf_difference.{img_format}",
@@ -7318,6 +7424,7 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                     st.caption(ui("{count} TFs estimated (CollecTRI)", lang, count=acts_c.shape[1]))
                     fig_c_tf = _tf_heatmap(acts_c, "TF Activity — CollecTRI (top 20 by mean |activity|)")
                     st.plotly_chart(fig_c_tf, width="stretch", config=plotly_config)
+                    download_figure_html(fig_c_tf, "tf_collectri", "dl_ctr_html", plotly_config)
                     img_c_tf = get_img_bytes(fig_c_tf, img_format, img_dpi)
                     if img_c_tf:
                         download_button(ui("Download plot", lang), img_c_tf, f"tf_collectri.{img_format}", key="dl_ctr_btn")
@@ -7331,6 +7438,7 @@ Estimates transcription factor (TF) activity from gene expression data. Rather t
                     else:
                         fig_d_tf = _tf_heatmap(acts_d, "TF Activity — DoRothEA (top 20 by mean |activity|)")
                         st.plotly_chart(fig_d_tf, width="stretch", config=plotly_config)
+                        download_figure_html(fig_d_tf, "tf_dorothea", "dl_dtr_html", plotly_config)
                         img_d_tf = get_img_bytes(fig_d_tf, img_format, img_dpi)
                         if img_d_tf:
                             download_button(ui("Download plot", lang), img_d_tf, f"tf_dorothea.{img_format}", key="dl_dor_btn")
